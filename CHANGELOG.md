@@ -2,6 +2,11 @@
 
 All notable changes to GuildForge are listed here.
 
+## [Unreleased]
+
+### Changed
+- The guild bank addon is now called **GuildHold** (formerly Guild Bank Toons, then Un-Ninja Bank) in GuildForge's messages and docs. It works as before.
+
 ## [1.3.0] - 2026-11-23
 
 Thanks to **Vichaoss** for the fixes in this release.

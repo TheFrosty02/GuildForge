@@ -2171,13 +2171,13 @@ function GF.requestCraft(r,target,fromBank)
     if bags>0 then have[#have+1]=math.min(bags,need)..'/'..need..' '..reagentName(reagent) end
   end
   local tail=#have>0 and (' I have '..table.concat(have,', ')..'.') or ' Happy to bring mats or tip.'
-  if fromBank then tail=' The guild bank is mailing you the materials (Guild Bank Toons craft order).' end
+  if fromBank then tail=' The guild bank is mailing you the materials (GuildHold craft order).' end
   if #message+#tail>250 then tail=fromBank and ' The guild bank is mailing you the mats.' or ' I have some of the mats.' end
   SendChat(message..tail,'WHISPER',nil,target.character)
   log('Whispered '..target.character..' about '..r.name..'.',true)
 end
 
--- Guild Bank Toons (optional addon): shows guild bank stock and asks the bank for missing materials.
+-- GuildHold (optional addon, folder GuildBankToons): shows guild bank stock and asks the bank for missing materials.
 -- Looked up on every use rather than once at login: the bank addon can load late, and a guild gets its
 -- first bank toon mid-session. Everything bank-related hides whenever this returns nil.
 function GF.bankAPI()

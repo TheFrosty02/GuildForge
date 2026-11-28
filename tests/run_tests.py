@@ -506,7 +506,7 @@ def test_forever_catalog_cleared():
 
 
 GUILD_BANK = r'''
-  -- Guild Bank Toons' API, stubbed: stock per item id, and every Request and callback recorded.
+  -- GuildHold's API, stubbed: stock per item id, and every Request and callback recorded.
   BANK={has=true,stock={[2589]=120},calls={},callbacks=0}
   GuildBankToonsAPI={version=1,
     HasBank=function() return BANK.has end,
@@ -622,7 +622,7 @@ def test_tab_clears_search():
 
 
 def test_guild_bank_hidden():
-    # No Guild Bank Toons, or no bank in this guild: nothing bank-related shows.
+    # No GuildHold, or no bank in this guild: nothing bank-related shows.
     for label, setup in [('addon missing', ''), ('HasBank() false', GUILD_BANK + ' BANK.has=false')]:
         a, g = bank_player(setup)
         counts, buttons = g.GF_TEST_view()

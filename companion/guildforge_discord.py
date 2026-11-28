@@ -57,7 +57,7 @@ MEDALS = ["🥇", "🥈", "🥉"]
 REQUEST_DAYS = 3
 
 
-# --- SavedVariables (Lua) parser (same as the Guild Bank Toons companion) -------------------------
+# --- SavedVariables (Lua) parser (same as the GuildHold companion) -------------------------
 
 class LuaParser:
     """Parses the subset of Lua that WoW writes to SavedVariables: `Name = value` assignments of
