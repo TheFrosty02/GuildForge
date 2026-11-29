@@ -46,7 +46,7 @@ Add the things you want to make and GuildForge totals up every material you need
 
 ## Pull mats from the guild bank
 
-If your guild uses [GuildHold](https://github.com/kota150/GuildBankToons), GuildForge works with it (without it, none of this shows):
+If your guild uses [GuildHold](https://www.curseforge.com/wow/addons/guildhold-guild-bank-sharing), GuildForge works with it (without it, none of this shows):
 
 - **Guild bank stock** next to your own counts on every reagent (`Guild bank: 120`).
 - **Get mats from guild bank** asks the bank for whatever your bags are missing, for one recipe or your whole shopping list.
