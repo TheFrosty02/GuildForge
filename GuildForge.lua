@@ -566,25 +566,33 @@ function GF.rawSend(prefix,payload)
 end
 -- One send budget shared by Village Command, GuildForge and GuildHold. The server limits all addon chat a
 -- character sends, not each addon's, so separate budgets added up and set off "The number of messages that can
--- be sent is limited". Whichever addon loads first makes the budget; the others use it. The asker that has
--- waited longest goes first, so one addon's long sync can't hold up the others.
+-- be sent is limited". Whichever addon loads first makes the budget; the others use it (a newer copy of this
+-- code updates it in place). Quick replies someone is waiting on go first and always have a few messages kept
+-- for them; long syncs take turns, the one that has waited longest going next.
 local function sharedPace()
   local P=_G.GuildAddonsSendPace
-  if type(P)=='table' and type(P.take)=='function' then return P end
-  P={budget=8,max=8,rate=0.9,want={}}
+  if type(P)=='table' and (P.v or 0)>=2 then return P end
+  P=type(P)=='table' and P or {}
+  P.v=2; P.max=9; P.rate=0.95; P.keep=3
+  P.budget=math.min(P.max,P.budget or P.max); P.want=P.want or {}
   local function refill()
     local t=GetTime()
     if P.at then P.budget=math.min(P.max,P.budget+math.max(0,t-P.at)*P.rate) end
     P.at=t
     return t
   end
-  -- who: the addon (or channel) asking. True means send one message now.
-  function P.take(who)
+  -- who: the addon (or channel) asking. urgent: a short reply someone is waiting for. True means send it now.
+  function P.take(who,urgent)
     local t=refill()
+    if urgent then
+      if P.budget<1 then return false end
+      P.budget=P.budget-1
+      return true
+    end
     local mine=P.want[who]
     if not mine or t-mine.seen>1 then mine={since=t}; P.want[who]=mine end
     mine.seen=t
-    if P.budget<1 then return false end
+    if P.budget<1+P.keep then return false end
     for other,w in pairs(P.want) do
       if other~=who and t-w.seen<=1 and w.since<mine.since then return false end
     end
@@ -604,7 +612,7 @@ GF.channels={{prefix=PREFIX,allowance=8},{prefix=RECIPE_PREFIX,allowance=8}}
 function GF.drainChannel(channel,elapsed,canSend)
   channel.allowance=math.min(8,channel.allowance+elapsed*0.9)
   local queue=channel.prefix==PREFIX and GF.profQueue or recipeQueue
-  while canSend and #queue>0 and channel.allowance>=1 and GF.pace.take(channel.prefix) do
+  while canSend and #queue>0 and channel.allowance>=1 and GF.pace.take(channel.prefix,channel.prefix==PREFIX) do
     local ok,throttled=GF.rawSend(channel.prefix,queue[1])
     if ok then
       -- Remember when each of our recipe lists finished going out (see queueRecipes).

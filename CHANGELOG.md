@@ -13,6 +13,7 @@ Thanks to **Vichaoss** for this release.
 
 ### Fixed
 - **Fewer "The number of messages that can be sent is limited" warnings.** The game limits all addon messages a character sends, not each addon's, so this addon now shares one send budget with Village Command and GuildHold. When guildmates log in, all three reply in turn, instead of all at once, and the game no longer has to refuse any.
+- **Quick replies go first.** Short messages a guildmate is waiting for (GuildHold's offers and answers, GuildForge's roll calls and replies) skip ahead of long syncs and always have a few sends kept for them, so they arrive in time even while another addon is catching up.
 
 ## [1.3.1] - 2026-11-28
 
