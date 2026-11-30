@@ -2,6 +2,12 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.3.4] - 2026-11-29
+
+### Fixed
+- **Guild sync works again alongside the other guild addons.** The shared send budget in 1.3.3 could hold up short replies a guildmate was waiting for, so roll calls went out late and some guildmates didn't show as online with GuildForge.
+- **Quick replies go first.** Short messages a guildmate is waiting for (GuildHold's offers and answers, GuildForge's roll calls and replies) skip ahead of long syncs and always have a few sends kept for them, so they arrive in time even while another addon is catching up.
+
 ## [1.3.3] - 2026-11-29
 
 Thanks to **Vichaoss** for this release.
@@ -9,11 +15,8 @@ Thanks to **Vichaoss** for this release.
 ### Changed
 - **Profession names show in your language.** Headers, tooltips, the Home tab, guild news, the shopping list and chat messages now name professions as your game does ("Sastrería" on a Spanish client), and search finds them by that name too. Saved data and guild messages still use the English names, so nothing changes for guildmates or the Discord bot.
 
-## [1.3.2] - 2026-11-29
-
 ### Fixed
 - **Fewer "The number of messages that can be sent is limited" warnings.** The game limits all addon messages a character sends, not each addon's, so this addon now shares one send budget with Village Command and GuildHold. When guildmates log in, all three reply in turn, instead of all at once, and the game no longer has to refuse any.
-- **Quick replies go first.** Short messages a guildmate is waiting for (GuildHold's offers and answers, GuildForge's roll calls and replies) skip ahead of long syncs and always have a few sends kept for them, so they arrive in time even while another addon is catching up.
 
 ## [1.3.1] - 2026-11-28
 
