@@ -2,6 +2,25 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.4.0] - 2026-12-01
+
+**Everyone in the guild needs this version to share with each other.** It talks on new guild channels, and the first time it loads it clears GuildForge's saved data once; your window, minimap and tooltip settings stay. Open each of your profession windows once afterwards to share your recipes again.
+
+### Changed
+- **Everything is saved and shared by ID**, the same in every game language: recipes, reagents, requests, guild news, cooldowns and the shopping list. Names come from your game when they're shown, so guildmates playing in Spanish and in English each read the other's recipes in their own language, with nothing to translate.
+- **Far fewer messages.** A recipe's reagents go out once for the whole guild, to whoever doesn't have them yet, instead of with every crafter's list. Professions ride in each guildmate's one check-in message, a request is one message instead of two, cooldowns go out together, and numbers are packed. Measured: three tailors sharing overlapping lists took 25 messages instead of 60, and a guildmate logging in afterwards 21 instead of 54.
+- **A faster window in big guilds.** Each profession's crafters and recipes are kept until guild data changes, instead of being rebuilt on every bag update and redraw.
+- **Older versions are told to update.** Guildmates on 1.3.x or older can't read this version's messages: they're told it's out when they log in or sync, and they show in your minimap tooltip with their version.
+
+### Added
+- **Welcome tour** the first time GuildForge loads: how to share your professions, open the window, find a crafter and post a request, and that only guildmates who have GuildForge show up. **Show welcome** in Settings (or `/gf welcome`) shows it again.
+- **Online only**, next to Have mats: only crafters who are online, and recipes one of them (or you) can make right now.
+- **Sort: skill / A-Z**, above recipe lists: by skill level as before, or alphabetically.
+
+### Note
+- **Not known in guild** matches trainer recipes by the item or enchant they make. A trainer recipe the game names neither for isn't listed.
+- **Discord bot:** update `guildforge_discord.py` along with the addon. It reads recipe names from GuildForgeNames, a second table GuildForge saves in the same file when you log out, in your game's language; GuildForgeDB itself now holds IDs only.
+
 ## [1.3.4] - 2026-11-29
 
 ### Fixed

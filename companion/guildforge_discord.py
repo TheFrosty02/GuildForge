@@ -19,6 +19,9 @@ deleted after delete_after seconds. Nothing is posted in the channel for anyone 
 Every guildmate running GuildForge keeps a copy of the guild's data, so anyone can run this. It only
 sees what *this* PC's game saved, so the data refreshes when that game logs out or /reloads.
 
+GuildForge 1.4.0 and later save recipes by ID only (GuildForgeDB). The recipe names the bot shows come from
+GuildForgeNames, a second table in the same file that GuildForge writes, in that game's language, at logout.
+
 Python 3.8+ and discord.py (pip install -r requirements.txt).
 
     python3 guildforge_discord.py --dry-run     # print the leaderboard and sample answers, no Discord
@@ -203,11 +206,6 @@ def load_saved_variables(path):
         return LuaParser(f.read()).document()
 
 
-def load_saved_variables(path):
-    with open(path, encoding="utf-8", errors="replace") as f:
-        return LuaParser(f.read()).document()
-
-
 def find_saved_variables(wow_dir, account=None):
     dirs = [wow_dir] if wow_dir else DEFAULT_WOW_DIRS
     found = []
@@ -262,6 +260,27 @@ def merge_members(files):
     return guilds
 
 
+def merge_names(files):
+    """{recipe ID: name} from GuildForgeNames, newest file winning."""
+    names = {}
+    for path in sorted(files, key=os.path.getmtime):
+        table = load_saved_variables(path).get("GuildForgeNames") or {}
+        recipes = table.get("recipes") if isinstance(table, dict) else None
+        if isinstance(recipes, dict):
+            names.update({str(k): str(v) for k, v in recipes.items() if v})
+    return names
+
+
+def recipe_name(token, names):
+    """A recipe ID as GuildForge saves it ("3915", or "i2996" for one named by its item), as a name."""
+    if token is None:
+        return "?"
+    token = str(token)
+    if names and names.get(token):
+        return names[token]
+    return f"Item {token[1:]}" if token.startswith("i") else f"Recipe {token}"
+
+
 def merge_extras(files):
     """{guild bucket: {"news": [entries, oldest first], "requests": [open requests]}} across every file."""
     out = {}
@@ -276,7 +295,7 @@ def merge_extras(files):
                     extra["news"][(e.get("t"), e["who"], e["kind"], e.get("prof"), e.get("name"))] = e
             for who, posted in (guild.get("requests") or {}).items():
                 for r in (posted.values() if isinstance(posted, dict) else []):
-                    if isinstance(r, dict) and r.get("name"):
+                    if isinstance(r, dict) and r.get("tok"):
                         r = dict(r, who=who)
                         extra["requests"][(who, r.get("id"))] = r
     return {bucket: {"news": sorted(x["news"].values(), key=lambda e: e.get("t") or 0),
@@ -299,9 +318,10 @@ def pick_guild(guilds, wanted=""):
 class GuildData:
     """One guild's members, as the bot shows them."""
 
-    def __init__(self, bucket, members, saved_at, news=None, requests=None):
+    def __init__(self, bucket, members, saved_at, news=None, requests=None, names=None):
         self.name = guild_label(bucket)
         self.saved_at = saved_at
+        self.names = dict(names or {})
         self.news = list(news or [])
         # Requests close after three days, in the game and here.
         cutoff = time.time() - REQUEST_DAYS * 86400
@@ -312,8 +332,8 @@ class GuildData:
             for p in seq(record.get("professions")):
                 if isinstance(p, dict) and p.get("name"):
                     professions.append({"name": p["name"], "rank": int(p.get("rank") or 0), "max": int(p.get("max") or 0)})
-            recipes = {prof: sorted(str(r) for r in seq(names))
-                       for prof, names in (record.get("recipes") or {}).items() if seq(names)}
+            recipes = {prof: sorted(recipe_name(r, self.names) for r in seq(ids))
+                       for prof, ids in (record.get("recipes") or {}).items() if seq(ids)}
             self.members.append({"name": short(who), "id": name_id(who), "professions": professions,
                                  "recipes": recipes, "updated": record.get("updated") or 0})
         self.members.sort(key=lambda m: m["name"].lower())
@@ -362,7 +382,7 @@ def load_guild(settings):
         raise DataError(f"Guild not found in the saved data. Guilds found: {names}")
     extras = merge_extras(files).get(bucket, {})
     return GuildData(bucket, guilds[bucket], max(os.path.getmtime(f) for f in files),
-                     extras.get("news"), extras.get("requests"))
+                     extras.get("news"), extras.get("requests"), merge_names(files))
 
 
 # --- Messages ---------------------------------------------------------------------------------------
@@ -460,8 +480,8 @@ def build_crafts(guild, character, profession=None, search=None):
             "footer": updated_note(m)}
 
 
-def news_line(e):
-    """One guild news entry as a Discord line."""
+def news_line(e, names=None):
+    """One guild news entry as a Discord line; names maps recipe IDs to names (GuildData.names)."""
     who, prof = f"**{short(e.get('who'))}**", e.get("prof") or ""
     kind = e.get("kind")
     if kind == "skill":
@@ -470,17 +490,17 @@ def news_line(e):
         return f"🆕 {who} took up {prof}"
     if kind == "learned":
         first = " ⭐ *first in the guild*" if e.get("first") else ""
-        return f"📜 {who} learned **{e.get('name')}** ({prof}){first}"
+        return f"📜 {who} learned **{recipe_name(e.get('r'), names)}** ({prof}){first}"
     if kind == "learnedMany":
         return f"📜 {who} learned {e.get('value')} {prof} recipes"
     if kind == "filled":
         qty = int(e.get("value") or 1)
-        return f"🤝 {who} made {f'{qty}× ' if qty > 1 else ''}**{e.get('name')}** for **{short(e.get('other'))}**"
+        return f"🤝 {who} made {f'{qty}× ' if qty > 1 else ''}**{recipe_name(e.get('r'), names)}** for **{short(e.get('other'))}**"
     return f"{who} {kind}"
 
 
 def build_news(guild, limit=15):
-    lines = [f"{news_line(e)} · <t:{int(e.get('t') or 0)}:R>" for e in reversed(guild.news[-limit:])]
+    lines = [f"{news_line(e, guild.names)} · <t:{int(e.get('t') or 0)}:R>" for e in reversed(guild.news[-limit:])]
     return {"title": f"📰 {guild.name} guild news", "description": fit(lines, DESCRIPTION_LIMIT) or "No news yet.",
             "fields": [], "footer": "Skill milestones, new recipes and finished requests."}
 
@@ -492,7 +512,7 @@ def build_requests(guild, profession=None):
         if profession and prof.lower() != profession.lower():
             continue
         qty = int(r.get("qty") or 1)
-        line = f"• {f'{qty}× ' if qty > 1 else ''}**{r.get('name')}** for {short(r.get('who'))} · <t:{int(r.get('t') or 0)}:R>"
+        line = f"• {f'{qty}× ' if qty > 1 else ''}**{recipe_name(r.get('tok'), guild.names)}** for {short(r.get('who'))} · <t:{int(r.get('t') or 0)}:R>"
         if r.get("takenBy"):
             line += f" · {short(r['takenBy'])} is on it"
         if r.get("note"):
@@ -651,7 +671,7 @@ def run_bot(settings):
             return
         channel = client.get_channel(news_channel_id) or await client.fetch_channel(news_channel_id)
         for chunk in range(0, len(fresh), 15):
-            await channel.send("\n".join(news_line(e) for e in fresh[chunk:chunk + 15]))
+            await channel.send("\n".join(news_line(e, current["guild"].names) for e in fresh[chunk:chunk + 15]))
         state["news_posted_t"] = latest
         save_json(STATE_PATH, state)
 

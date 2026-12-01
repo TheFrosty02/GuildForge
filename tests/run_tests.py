@@ -1,13 +1,14 @@
 """Smoke tests for GuildForge in a stand-in WoW environment (tests/mockwow.lua).
 
 Runs the addon with WoW's Lua version (5.1, through lupa) to catch what a syntax check can't:
-the 200-local limit, errors at load or login, and sync between two players over a simulated
+the 200-local limit, errors at load or login, and sync between players over a simulated
 guild channel. Not part of the addon download (.pkgmeta ignores tests/).
 
     python3 -m venv .venv && .venv/bin/pip install lupa
     .venv/bin/python tests/run_tests.py            # or pass another GuildForge.lua to test it
 """
 import os
+import subprocess
 import sys
 
 import lupa.lua51 as lua51
@@ -17,6 +18,31 @@ ADDON_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', 'Gui
 ADDON = open(ADDON_PATH, encoding='utf-8').read()
 MOCK = open(os.path.join(HERE, 'mockwow.lua'), encoding='utf-8').read()
 failures = []
+# The game's spell and item names, which every client knows: filled as mock clients scan recipes (mockwow.lua).
+SHARED_SPELLS, SHARED_ITEMS = {}, {}
+
+
+def _register(table):
+    return lambda key, name: table.setdefault(int(key), name)
+
+
+def _ids(table, base):
+    """IDs for mock recipes and items, one per English name, sized like the game's (spells from 10000)."""
+    ids = {}
+
+    def get(name):
+        if name not in ids:
+            ids[name] = base + len(ids)
+            table[ids[name]] = name
+        return ids[name]
+    return get
+
+
+def _lookup(table):
+    return lambda key: table.get(int(key)) if key is not None else None
+
+
+SPELL_ID, ITEM_ID = _ids(SHARED_SPELLS, 10000), _ids(SHARED_ITEMS, 20000)
 
 
 def check(name, ok, detail=''):
@@ -36,6 +62,8 @@ class Player:
         self.lua = lua51.LuaRuntime(unpack_returned_tuples=True)
         g = self.lua.globals()
         g.PLAYER, g.REALM, g.ADDON_FOLDER = name, realm, folder
+        g.PY_REGISTER, g.PY_LOOKUP, g.PY_SPELL_ID = _register(SHARED_SPELLS), _lookup(SHARED_SPELLS), SPELL_ID
+        g.PY_LOOKUP_ITEM, g.PY_ITEM_ID = _lookup(SHARED_ITEMS), ITEM_ID
         if surname:
             g.SURNAME, g.INTERFACE = surname, 16001
         g.SKILL = self.lua.table(*skill)
@@ -71,14 +99,22 @@ class Player:
         table = self.lua.globals().GF_TEST_members()
         return {k: (v.profs, v.recipes) for k, v in table.items()}
 
+    def printed(self, text):
+        return [m for m in self.lua.globals().PRINTED.values() if text in m]
 
-def deliver(players):
+
+PRINTS = "PRINTED={}; print=function(s) PRINTED[#PRINTED+1]=s end;"
+
+
+def deliver(players, log=None):
     """Guild channel: every message reaches every player, sender included, with a packed realm."""
     moved = 0
     for sender in players:
         outbox = sender.lua.globals().GF_TEST_outbox()
         for i in range(1, len(outbox) + 1):
             prefix, msg = outbox[i][1], outbox[i][2]
+            if log is not None:
+                log.append((sender.name, prefix, msg))
             packed_realm = ''.join(ch for ch in sender.realm if ch.isalnum())
             for player in players:
                 header = sender.header or sender.name + '-' + packed_realm
@@ -90,13 +126,27 @@ def deliver(players):
     return moved
 
 
-def run(players, steps=400):
+def run(players, steps=400, log=None):
     sent = 0
     for _ in range(steps):
         for p in players:
             p.step()
-        sent += deliver(players)
+        sent += deliver(players, log)
     return sent
+
+
+def old_source(tag='v1.3.4'):
+    """GuildForge as released before 1.4.0, from git history, for the comparisons below."""
+    try:
+        return subprocess.run(['git', 'show', tag + ':GuildForge.lua'], cwd=HERE, capture_output=True, check=True,
+                              text=True, encoding='utf-8').stdout
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def details_got(player, prof):
+    """How many recipes' reagents arrived from guildmates."""
+    return player.lua.eval('function(p) local n=0 for _,i in pairs(GuildForgeDB.recipeInfo[p] or {}) do if i.got then n=n+1 end end return n end')(prof)
 
 
 def test_load(folder):
@@ -109,9 +159,21 @@ def test_load(folder):
         g.SlashCmdList.GUILDFORGE('')
         g.SlashCmdList.GUILDFORGE('settings')
         run([p], steps=5)
+        p.fire('PLAYER_LOGOUT')
         check('loads, logs in and opens (folder %s)' % folder, g.GuildForgeWindow is not None and g.GuildForgeMinimapButton is not None)
     except Exception as e:  # noqa: BLE001 - report any Lua error as a failure
         check('loads, logs in and opens (folder %s)' % folder, False, str(e).splitlines()[0])
+
+
+def test_encoding():
+    # Base 36 on the wire, back to the same IDs; anything malformed is refused.
+    a = Player('Arcbinky', ['First Aid', 9, 75], [])
+    ok = a.lua.execute("""local GF=GF_NS
+      for _,n in ipairs({1,35,36,3915,18560,999999,16777212,1762100000}) do if GF.dec(GF.enc(n))~=n then return 'number '..n end end
+      for _,t in ipairs({'3915','i2996','18560'}) do if GF.decTok(GF.encTok(t))~=t then return 'id '..t end end
+      return GF.enc(3915)=='30r' and GF.encTok('i2996')=='@2b8' and GF.encProf('Tailoring')=='5h'
+        and GF.dec('')==nil and GF.dec('A1')==nil and GF.decTok('@')==nil and GF.decTok('0')==nil and GF.decProf('zz')==nil""")
+    check('wire format: base 36 numbers and recipe IDs round-trip', ok is True, str(ok))
 
 
 def two_players(realm='Living Flame', restricted=None, late=False):
@@ -135,8 +197,36 @@ def test_sync(label, **kw):
     check('sync: ' + label, ok, 'A sees %s, B sees %s, %d messages' % (seen_by_a, seen_by_b, sent))
 
 
+def test_reset():
+    # 1.4.0 starts fresh once: everything saved before is cleared except settings, and it says so.
+    saved = PRINTS + r'''
+      GuildForgeDB={settings={scale=1.2,quiet=true},minimap={angle=90,hide=true},ui={tab='Tailoring',matsOnly=true},
+        recipeInfo={Cooking={['Spiced Wolf Meat']={reagents={}}}},shopping={['Tailoring|Bolt of Linen Cloth']=2},
+        guilds={['Hidden Leaf - Living Flame']={members={['Fortbek-Living Flame']={professions={{name='Tailoring',rank=1,max=75}},
+          recipes={Tailoring={'Bolt of Linen Cloth'}}}},news={{who='x',kind='took',prof='Tailoring'}}}}}
+      GuildForgeNames={recipes={['1']='x'}}'''
+    a = Player('Arcbinky', ['Cooking', 20, 75], [], setup=saved)
+    a.fire('PLAYER_LOGIN')
+    db = a.lua.globals().GuildForgeDB
+    guild = db.guilds['Hidden Leaf - Living Flame']
+    kept = db.schema == 4 and db.settings.scale == 1.2 and db.settings.quiet and db.minimap.angle == 90 \
+        and db.minimap.hide and db.ui.tab == 'Tailoring' and db.ui.matsOnly
+    cleared = db.recipeInfo.Cooking is None and a.lua.eval('next(GuildForgeDB.shopping)') is None \
+        and guild.members['Fortbek-Living Flame'] is None and guild.news is None \
+        and a.lua.globals().GuildForgeNames.recipes is None
+    told = len(a.printed('started fresh')) == 1
+    check('1.4.0 reset: data cleared once, settings kept, and the player is told', kept and cleared and told,
+          'kept=%s cleared=%s told=%s' % (kept, cleared, told))
+    # Saved again by 1.4.0, it loads as it is; a new install hears nothing about a reset.
+    a.lua.execute("GuildForgeDB.shopping['Tailoring|123']=1; GF_NS.initDB()")
+    fresh = Player('Fortbek', ['Cooking', 20, 75], [], setup=PRINTS)
+    fresh.fire('PLAYER_LOGIN')
+    check('1.4.0 reset: only once, and a new install hears nothing about it',
+          a.lua.eval("GuildForgeDB.shopping['Tailoring|123']") == 1 and not fresh.printed('started fresh'),
+          str(fresh.printed('fresh')))
+
+
 TRAINER_SETUP = r'''
-  GuildForgeDB={recipeInfo={Cooking={['Expert Cook']={reagents={},remote=true,source='Trainer',req=125}}}}
   SERVICES={
     {'Apprentice Cook','','available',0}, {'Journeyman Cook','','unavailable',50},
     {'Cooking','Expert','unavailable',125}, {'Spider Sausage','','unavailable',200},
@@ -148,43 +238,44 @@ TRAINER_SETUP = r'''
   function GetTrainerServiceSkillReq(i) return 'Cooking',SERVICES[i][4],true end
   function GetTrainerServiceNumReagents() return 0 end
   function GetTrainerServiceIcon() return 1 end
-  function GetTrainerServiceItemLink() return nil end
+  -- Recipes name the food they make; profession ranks make nothing.
+  function GetTrainerServiceItemLink(i)
+    local n=SERVICES[i][1]
+    if n:find('Cook') then return nil end
+    return '|Hitem:'..MOCK_ITEM(n)..'::|h['..n..']|h'
+  end
 '''
 
 
 def test_trainer():
-    p = Player('Arcbinky', ['Cooking', 60, 75], [], setup=TRAINER_SETUP)
+    p = Player('Arcbinky', ['Cooking', 60, 75], ['Herb Baked Egg'], setup=TRAINER_SETUP)
     p.fire('PLAYER_LOGIN')
+    p.fire('TRADE_SKILL_SHOW')
     run([p], steps=20)
-    header = 'Fortbek-LivingFlame'
-    for prefix, msg in [
-        ('GFORGE', 'B|Fortbek-Living Flame'), ('GFORGE', 'P|Fortbek-Living Flame|Cooking:60:75'), ('GFORGE', 'E|Fortbek-Living Flame'),
-        ('GFORGE_R', 'B|Fortbek-Living Flame|Cooking|1'), ('GFORGE_R', 'I|Fortbek-Living Flame|Cooking|Herb Baked Egg'),
-        ('GFORGE_R', 'E|Fortbek-Living Flame|Cooking'), ('GFORGE_R', 'T|Fortbek-Living Flame|Cooking|Artisan Cook~200~'),
-    ]:
-        p.fire('CHAT_MSG_ADDON', prefix, msg, 'GUILD', header)
     p.fire('TRAINER_SHOW')
     run([p], steps=5)
-    saved = p.lua.eval('''function()
-      local out={} for name in pairs(GuildForgeDB.recipeInfo.Cooking) do out[#out+1]=name end
-      table.sort(out) return table.concat(out,', ') end''')()
-    check('trainer: rank upgrades are not saved or accepted', saved == 'Herb Baked Egg, Spider Sausage', 'saved: ' + saved)
+    saved = p.lua.execute('''local out={} for tok,info in pairs(GuildForgeDB.recipeInfo.Cooking) do
+        if info.source=='Trainer' then out[#out+1]=GF_NS.recipeName('Cooking',tok) end end
+      table.sort(out) return table.concat(out,', ')''')
+    check('trainer: recipes saved by the item they make, rank upgrades skipped', saved == 'Herb Baked Egg, Spider Sausage', saved)
+    unknown = list(p.lua.globals().GF_TEST_unknown('Cooking').values())
+    check('trainer: a recipe you know (by its spell) is not "unknown" at the trainer (by its item)',
+          unknown == ['Spider Sausage'], str(unknown))
     # Draw the Cooking tab with a search, which opens every section, so the Not known rows render.
     try:
-        rows = p.lua.eval('''function()
-          SlashCmdList.GUILDFORGE('')
+        rows = p.lua.execute('''SlashCmdList.GUILDFORGE('')
           for _,f in ipairs(frames) do
             if f.__kind=='CheckButton' and rawget(f,'name')=='Cooking' then f.__scripts.OnClick(f) end
           end
           for _,f in ipairs(frames) do
-            if f.__kind=='EditBox' then f:SetText('sausage'); f.__scripts.OnTextChanged(f) end
+            if f.__kind=='EditBox' and f.__scripts.OnTextChanged then f:SetText('sausage'); f.__scripts.OnTextChanged(f) end
           end
           local names={}
           for _,f in ipairs(frames) do
             local label=rawget(f,'name')
             if f.__kind=='Button' and f.__shown and type(label)=='table' and tostring(rawget(label,'__text')):find('Spider Sausage',1,true) then names[#names+1]=label.__text end
           end
-          return #names end''')()
+          return #names''')
         check('trainer: Not known in guild draws as a plain list', rows == 1, '%d Spider Sausage rows' % rows)
     except Exception as e:  # noqa: BLE001
         check('trainer: Not known in guild draws as a plain list', False, str(e).splitlines()[0])
@@ -234,22 +325,71 @@ def test_big_profession():
         for p in (a, b):
             p.step()
         deliver([a, b])
-        names = b.lua.globals().GF_TEST_members()['Arcbinky']
-        details = b.lua.eval('function() local n=0 for _,i in pairs(GuildForgeDB.recipeInfo.Tailoring or {}) do if i.remote then n=n+1 end end return n end')()
-        if names and names.recipes == len(BIG_RECIPES) and details == len(BIG_RECIPES):
+        got = b.lua.globals().GF_TEST_members()['Arcbinky']
+        if got and got.recipes == len(BIG_RECIPES) and details_got(b, 'Tailoring') == len(BIG_RECIPES):
             seconds = (step + 1) * 0.3
             break
     sent = int(a.lua.globals().SENT_COUNT or 0)
-    ok = seconds is not None and throttled([a, b]) == 0 and sent < 80
-    check('150-recipe profession arrives with names and details, nothing refused', ok,
+    ok = seconds is not None and throttled([a, b]) == 0 and sent < 40
+    check('150-recipe profession arrives with reagents, nothing refused', ok,
           'took %s s, %d messages sent, %d refused' % (seconds, sent, throttled([a, b])))
-    print('     150 recipes: %d messages, %.0f seconds' % (sent, seconds or -1))
+    print('     150 recipes with reagents: %d messages, %.0f seconds' % (sent, seconds or -1))
+
+
+def test_big_guild():
+    names = ['Member%02d' % i for i in range(12)]
+    roster = 'ROSTER={' + ','.join("{'%s',true}" % n for n in names) + '}'
+    profs = ['Alchemy', 'Blacksmithing', 'Enchanting', 'Engineering', 'Leatherworking', 'Tailoring']
+    players = []
+    for i, n in enumerate(names[:-1]):
+        p = Player(n, [profs[i % len(profs)], 100, 150], ['Recipe %d-%d' % (i, k) for k in range(20)], setup=roster)
+        p.fire('PLAYER_LOGIN')
+        p.fire('TRADE_SKILL_SHOW')
+        players.append(p)
+    run(players, steps=300)
+    late = Player(names[-1], ['Cooking', 50, 75], ['Spiced Wolf Meat'], setup=roster)
+    late.fire('PLAYER_LOGIN')
+    players.append(late)
+    run(players, steps=600)
+    seen = late.members()
+    complete = all(seen.get(n) == (1, 20) for n in names[:-1])
+    reagents = sum(details_got(late, prof) for prof in profs)
+    check('12-player guild: a late login downloads everyone with reagents, nothing refused',
+          complete and reagents == 220 and throttled(players) == 0,
+          'complete=%s, reagents=%d, refused=%d' % (complete, reagents, throttled(players)))
+
+
+def test_reagents_asked_once():
+    # Three tailors know the same 20 recipes. A guildmate logging in asks for their reagents once, and they're
+    # answered once, however many crafters share them.
+    recipes = ['Shared Cloth Item %02d' % i for i in range(20)]
+    names = ['Kota', 'Bob', 'Cara', 'Dave']
+    roster = 'ROSTER={' + ','.join("{'%s',true}" % n for n in names) + '}'
+    players = []
+    for n in names[:3]:
+        p = Player(n, ['Tailoring', 100, 150], recipes, setup=roster)
+        p.fire('PLAYER_LOGIN')
+        p.fire('TRADE_SKILL_SHOW')
+        players.append(p)
+    run(players, steps=200)
+    dave = Player('Dave', ['Mining', 50, 75], [], setup=roster)
+    dave.fire('PLAYER_LOGIN')
+    players.append(dave)
+    log = []
+    run(players, steps=400, log=log)
+    asks = [m for _, _, m in log if m.startswith('N|')]
+    answered = sum(m.split('|', 3)[3].count('^') + 1 for _, _, m in log if m.startswith('D|'))
+    got = dave.members()
+    ok = all(got.get(n) == (1, 20) for n in names[:3]) and details_got(dave, 'Tailoring') == 20 \
+        and len(asks) == 1 and answered == 20
+    check('reagents on request: asked once and answered once for the whole guild', ok,
+          'Dave sees %s; %d asks, %d reagent entries sent' % (got, len(asks), answered))
 
 
 def test_forever_surnames():
     roster = "ROSTER={{'Kota-Fields',true},{'Bob-Smith',true}}"
     # Forever doesn't use realms, but each client still reports one, and guildmates' can differ.
-    # Kota also starts with data saved by 1.0.7, which kept the realm in guild and member names.
+    # Kota also starts with data saved by 1.0.7, which 1.4.0 clears.
     saved = roster + r'''
       GuildForgeDB={guilds={['Hidden Leaf - CAMWOW US2 Realm 1 PvE']={members={
         ['Kota Fields-CAMWOW US2 Realm 1 PvE']={professions={},updated=1,recipes={}},
@@ -269,7 +409,7 @@ def test_forever_surnames():
         and a.members().get('Bob Smith') == (1, 2)
     guilds = sorted(a.lua.globals().GuildForgeDB.guilds.keys())
     ok = ok and guilds == ['Hidden Leaf']
-    check('Forever: surnames kept, realms ignored, 1.0.7 data moved', ok,
+    check('Forever: surnames kept, realms ignored, old saved data cleared', ok,
           'A has %s / %s, B has %s, guilds %s' % (seen_by_a, a.members(), b.members(), guilds))
 
 
@@ -283,12 +423,10 @@ def test_forever_mixed_realms():
         return 'ROSTER={' + ','.join(entries) + '}'
     people = [('Kota-Arkbinky', 'CAMWOW US2 Realm 1 PvE'), ('Bob-Smith', 'CAMWOW US2 Realm 2 PvE'),
               ('Amara-Ironbraid', 'CAMWOW US2 Realm 2 PvE')]
-    old = open(os.path.join(HERE, 'fixtures', 'GuildForge-1.0.7.lua'), encoding='utf-8').read()
     a = Player('Kota', ['First Aid', 9, 75], ['Linen Bandage'], people[0][1], setup=roster(people[0][1]), surname='Arkbinky')
     b = Player('Bob', ['Tailoring', 24, 75], ['Bolt of Linen Cloth', 'Brown Linen Shirt'], people[1][1],
                setup=roster(people[1][1]), surname='Smith')
-    c = Player('Amara', ['Cooking', 30, 75], ['Spiced Wolf Meat'], people[2][1], setup=roster(people[2][1]),
-               surname='Ironbraid', source=old)
+    c = Player('Amara', ['Cooking', 30, 75], ['Spiced Wolf Meat'], people[2][1], setup=roster(people[2][1]), surname='Ironbraid')
     for p in (a, b, c):
         p.fire('PLAYER_LOGIN')
         p.fire('TRADE_SKILL_SHOW')
@@ -299,8 +437,7 @@ def test_forever_mixed_realms():
     seen_a, seen_b = a.members(), b.members()
     ok = seen_a.get('Bob Smith') == (1, 2) and seen_b.get('Kota Arkbinky') == (1, 1) \
         and seen_a.get('Amara Ironbraid') == (1, 1) and seen_b.get('Amara Ironbraid') == (1, 1)
-    check('Forever: realm-tagged senders and roster, and a guildmate still on 1.0.7', ok,
-          'Kota sees %s, Bob sees %s' % (seen_a, seen_b))
+    check('Forever: realm-tagged senders and roster', ok, 'Kota sees %s, Bob sees %s' % (seen_a, seen_b))
 
 
 def test_forever_restricted():
@@ -338,6 +475,8 @@ MODERN_PROFESSIONS = r'''
   LOADED=false
   local names={[101]='Enchant Bracer - Minor Health',[102]='Runed Copper Rod',[103]='Enchant Chest - Minor Mana',
     [104]='Enchant Bracer - Minor Stamina',[105]='Enchant Cloak - Minor Agility',[106]='Lesser Magic Wand'}
+  -- Recipe IDs are the recipes' spells, which every client can name.
+  for id,n in pairs(names) do SPELL_NAMES[id]=n; if PY_REGISTER then PY_REGISTER(id,n) end end
   GRAY={[101]=45,[102]=20,[103]=60,[104]=130,[105]=110}
   C_TradeSkillUI={
     GetBaseProfessionInfo=function() return {professionName='Enchanting'} end,
@@ -370,37 +509,38 @@ def test_forever_profession_window():
     check('Forever: recipe levels are shared and guildmates sort by them',
           order == 'Runed Copper Rod,Enchant Bracer - Minor Health', 'Krystal sees %s' % order)
 
-    # The unlearned recipe shows in Kota's own Not known list but isn't shared, so check-ins send no catalog,
-    # and a catalog sent by 1.0.9 or earlier (U) is ignored.
+    # The unlearned recipes show in Kota's own Not known list but aren't shared, so check-ins send no trainer list.
     def catalog(p):
-        info = p.lua.globals().GuildForgeDB.recipeInfo.Enchanting
-        return [] if info is None else sorted(k for k, v in info.items() if v.source)
-    b.fire('CHAT_MSG_ADDON', 'GFORGE_R', 'U|Kota Arkbinky|Enchanting|Totem of Thunderous Strikes~~i234478', 'GUILD', 'Kota Arkbinky')
+        text = p.lua.execute("""local out={}
+          for tok,i in pairs(GuildForgeDB.recipeInfo.Enchanting or {}) do if i.source then out[#out+1]=GF_NS.recipeName('Enchanting',tok) end end
+          table.sort(out) return table.concat(out,'|')""")
+        return text.split('|') if text else []
     sent = 0
     for _ in range(3):
         b.lua.globals().SlashCmdList.GUILDFORGE('sync')
         a.lua.globals().SlashCmdList.GUILDFORGE('sync')
-        for _ in range(100):
-            for p in (a, b):
-                p.step()
-            for p in (a, b):
-                sent += sum(1 for m in p.lua.globals().OUT.values() if m[2][:2] in ('W|', 'U|'))
-            deliver([a, b])
+        log = []
+        run([a, b], steps=100, log=log)
+        sent += sum(1 for _, _, m in log if m.startswith('W|'))
     unlearned = ['Enchant Bracer - Minor Stamina', 'Enchant Chest - Minor Mana', 'Enchant Cloak - Minor Agility',
                  'Lesser Magic Wand']
     ok = catalog(a) == unlearned and catalog(b) == [] and sent == 0
-    check('Forever: unlearned recipes stay local, no catalog spam on check-ins', ok,
-          'Kota has %s, Krystal has %s, catalog messages %d' % (catalog(a), catalog(b), sent))
+    check('Forever: unlearned recipes stay local, no trainer list on check-ins', ok,
+          'Kota has %s, Krystal has %s, trainer-list messages %d' % (catalog(a), catalog(b), sent))
 
 
-def test_unknown_sorted_by_skill():
-    # Trainer recipes sort by the skill they need, Forever's window recipes by where they turn gray, unknown last.
-    setup = r'''GuildForgeDB={recipeInfo={Enchanting={
-      ['Enchant Boots - Minor Speed']={reagents={},remote=true,source='Trainer',req=225},
-      ['Enchant Bracer - Minor Health']={reagents={},remote=true,source='Trainer',req=1},
-      ['Enchant Chest - Minor Mana']={reagents={},remote=true,source='Not learned',gray=60},
-      ['Lesser Magic Wand']={reagents={},remote=true,source='Not learned'},
-      ['Enchant Cloak - Minor Agility']={reagents={},remote=true,source='Not learned',gray=110}}}}'''
+def test_unknown_sorted():
+    # Trainer recipes sort by the skill they need, Forever's window recipes by where they turn gray, unknown last;
+    # or A to Z when that's chosen.
+    setup = r'''
+      SPELL_NAMES[201]='Enchant Boots - Minor Speed'; SPELL_NAMES[202]='Enchant Bracer - Minor Health'
+      SPELL_NAMES[203]='Enchant Chest - Minor Mana'; SPELL_NAMES[204]='Lesser Magic Wand'; SPELL_NAMES[205]='Enchant Cloak - Minor Agility'
+      GuildForgeDB={schema=4,recipeInfo={Enchanting={
+        ['201']={link='e201',reagents={},remote=true,source='Trainer',req=225},
+        ['202']={link='e202',reagents={},remote=true,source='Trainer',req=1},
+        ['203']={link='e203',reagents={},remote=true,source='Not learned',gray=60},
+        ['204']={link='i5555',reagents={},remote=true,source='Not learned'},
+        ['205']={link='e205',reagents={},remote=true,source='Not learned',gray=110}}}}'''
     a = Player('Arcbinky', ['First Aid', 9, 75], ['Linen Bandage'], setup=setup)
     a.fire('PLAYER_LOGIN')
     d = a.lua.globals().GF_TEST_unknown('Enchanting')
@@ -408,6 +548,10 @@ def test_unknown_sorted_by_skill():
     expected = ['Enchant Bracer - Minor Health', 'Enchant Chest - Minor Mana', 'Enchant Cloak - Minor Agility',
                 'Enchant Boots - Minor Speed', 'Lesser Magic Wand']
     check('Not known in guild is sorted by profession skill', order == expected, str(order))
+    a.lua.execute('GuildForgeDB.ui.sortAZ=true')
+    d = a.lua.globals().GF_TEST_unknown('Enchanting')
+    order = [d[i] for i in range(1, len(d) + 1)]
+    check('Not known in guild sorts A to Z when chosen', order == sorted(expected), str(order))
 
 
 def test_message_log():
@@ -430,13 +574,34 @@ def test_message_log():
     check('message log window shows live messages and a copyable report', ok, live[:300])
 
 
-def test_discord_bot():
-    # The companion reads what GuildForge saved and builds the leaderboard and answers from it.
+def load_bot():
     import importlib.util
-    import tempfile
     spec = importlib.util.spec_from_file_location('guildforge_discord', os.path.join(HERE, '..', 'companion', 'guildforge_discord.py'))
     bot = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bot)
+    return bot
+
+
+def bot_view(player):
+    """The Discord bot's view of a player's saved data, written as at logout."""
+    import tempfile
+    bot = load_bot()
+    player.fire('PLAYER_LOGOUT')
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, 'GuildForge.lua')
+        text = player.lua.globals().GF_TEST_saved()
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        bucket, members = next(iter(bot.merge_members([path]).items()))
+        extras = bot.merge_extras([path])[bucket]
+        names = bot.merge_names([path])
+    # The test clock runs in 2025; the bot's three-day cutoff uses the real one.
+    bot.time.time = lambda: player.lua.globals().CLOCK
+    return bot, bot.GuildData(bucket, members, 0, extras['news'], extras['requests'], names), text
+
+
+def test_discord_bot():
+    # The companion reads what GuildForge saved and builds the leaderboard and answers from it.
     roster = "ROSTER={{'Kota Arkbinky',true},{'Krystal Clear',true},{'Bob Smith',true}}"
     realm = 'CAMWOW US2 Realm 1 PvE'
     a = Player('Kota', ['Tailoring', 40, 75], ['Bolt of Linen Cloth'], realm, setup=roster, surname='Arkbinky')
@@ -447,11 +612,7 @@ def test_discord_bot():
         p.fire('PLAYER_LOGIN')
         p.fire('TRADE_SKILL_SHOW')
     run([a, b, c])
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, 'GuildForge.lua')
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(a.lua.globals().GF_TEST_saved())
-        guild = bot.GuildData(*next(iter(bot.merge_members([path]).items())), 0)
+    bot, guild, text = bot_view(a)
     board = bot.build_leaderboard(guild)
     tailoring = dict((name, value) for name, value, _ in board['fields'])
     levels = bot.build_levels(guild, 'krystal')
@@ -464,6 +625,10 @@ def test_discord_bot():
           and bot.build_crafts(guild, 'Nobody')['title'] == 'Character not found')
     check('Discord bot: leaderboard, /levels and /crafts from saved data', ok,
           '%s | %s | %s' % (board['fields'], levels, crafts))
+    db_part, names_part = text.split('\nGuildForgeNames = ')
+    check('saved data: GuildForgeDB holds recipe IDs only; names are in GuildForgeNames for the bot',
+          'Linen' not in db_part and 'Spiced Wolf Meat' not in db_part and '"Linen Bag"' in names_part
+          and '"Spiced Wolf Meat"' in names_part, names_part[:300])
 
 
 def test_forever_cooldowns():
@@ -481,28 +646,8 @@ def test_forever_cooldowns():
     a.fire('TRADE_SKILL_SHOW')
     run([a, b])
     real = b.view('Kota Arkbinky')[2]
-    # Old versions shared the blips as ready cooldowns: ignored unless already tracked.
-    b.fire('CHAT_MSG_ADDON', 'GFORGE_R', 'C|Kota Arkbinky|Enchanting|Enchant Bracer - Minor Health~0', 'GUILD', 'Kota Arkbinky')
-    after_old = b.view('Kota Arkbinky')[2]
     check('Forever: the global cooldown is not a recipe cooldown; real ones still share', blips == '' and
-          real == 'Runed Copper Rod' and after_old == 'Runed Copper Rod',
-          'blips=%r real=%r after old=%r' % (blips, real, after_old))
-
-
-def test_forever_catalog_cleared():
-    # 1.0.9 and earlier spread Forever's unlearned recipes as trainer recipes; 1.0.10 clears them once.
-    saved = r'''GuildForgeDB={recipeInfo={Enchanting={['Totem of Thunderous Strikes']={reagents={},remote=true,source='Trainer'}},
-      Cooking={['Spiced Wolf Meat']={reagents={}}}},
-      guilds={['Hidden Leaf']={members={['Frosty Ember']={professions={},recipes={},cooldowns={
-        ['Blue Linen Shirt']={prof='Tailoring',readyAt=0},['Mooncloth']={prof='Tailoring',readyAt=99999999999}}}}}}}'''
-    a = Player('Kota', ['Cooking', 20, 75], ['Spiced Wolf Meat'], 'CAMWOW US2 Realm 1 PvE', setup=saved, surname='Arkbinky')
-    a.fire('PLAYER_LOGIN')
-    info = a.lua.globals().GuildForgeDB.recipeInfo
-    cds = a.lua.globals().GuildForgeDB.guilds['Hidden Leaf'].members['Frosty Ember'].cooldowns
-    check('Forever: catalog spread by 1.0.9 is cleared once, own recipe details kept',
-          info.Enchanting['Totem of Thunderous Strikes'] is None and info.Cooking['Spiced Wolf Meat'] is not None)
-    check('Forever: recipes wrongly tracked as cooldowns are cleared once, running cooldowns kept',
-          cds['Blue Linen Shirt'] is None and cds['Mooncloth'] is not None)
+          real == 'Runed Copper Rod', 'blips=%r real=%r' % (blips, real))
 
 
 GUILD_BANK = r'''
@@ -552,6 +697,18 @@ BANK_HELPERS = r'''
     end
     return table.concat(counts,' / '),buttons
   end
+  -- Clicks the window's checkbox whose tooltip mentions text, as if it were ticked.
+  function GF_TEST_checkbox(text)
+    for _,f in ipairs(frames) do
+      if f.__kind=='CheckButton' and not rawget(f,'name') and f.__scripts.OnEnter then
+        local before=#TIPS
+        f.__scripts.OnEnter(f)
+        local tip=TIPS[before+1]
+        if tip and tip:find(text,1,true) then f.GetChecked=function() return true end; f.__scripts.OnClick(f); return true end
+      end
+    end
+    return false
+  end
 '''
 
 
@@ -573,8 +730,7 @@ def bank_player(setup=''):
 
 def test_filtered_scan_warns_once():
     # A filtered profession window keeps the saved list; crafting rescans it each time, but chat hears it once.
-    a = Player('Kota', ['Tailoring', 60, 75], ['Bolt of Linen Cloth', 'Linen Cloak', 'Brown Linen Vest'],
-               setup="PRINTED={}; print=function(s) PRINTED[#PRINTED+1]=s end")
+    a = Player('Kota', ['Tailoring', 60, 75], ['Bolt of Linen Cloth', 'Linen Cloak', 'Brown Linen Vest'], setup=PRINTS)
     a.fire('PLAYER_LOGIN')
     a.fire('TRADE_SKILL_SHOW')
     for _ in range(5):
@@ -585,7 +741,7 @@ def test_filtered_scan_warns_once():
         a.fire('TRADE_SKILL_UPDATE')
         for _ in range(5):
             a.step()
-    said = [m for m in g.PRINTED.values() if 'saved recipes' in m]
+    said = a.printed('saved recipes')
     saved = g.GF_TEST_members()['Kota'].recipes
     check('filtered window: warned in chat once, saved list kept', len(said) == 1 and '1 of your 3' in said[0] and saved == 3,
           '%d messages, %d saved: %s' % (len(said), saved, said))
@@ -593,9 +749,9 @@ def test_filtered_scan_warns_once():
 
 def test_update_notice():
     # An older version hears about a newer one once per session; the newer one, and dev builds, hear nothing.
-    roster = "ROSTER={{'Arcbinky',true},{'Fortbek',true},{'Zed',true}}; PRINTED={}; print=function(s) PRINTED[#PRINTED+1]=s end;"
-    old = Player('Arcbinky', ['Tailoring', 50, 75], ['Bolt of Linen Cloth'], setup=roster + "ADDON_VERSION='1.2.2'")
-    new = Player('Fortbek', ['Mining', 50, 75], [], setup=roster + "ADDON_VERSION='v1.3.0'")
+    roster = "ROSTER={{'Arcbinky',true},{'Fortbek',true},{'Zed',true}};" + PRINTS
+    old = Player('Arcbinky', ['Tailoring', 50, 75], ['Bolt of Linen Cloth'], setup=roster + "ADDON_VERSION='1.4.0'")
+    new = Player('Fortbek', ['Mining', 50, 75], [], setup=roster + "ADDON_VERSION='v1.4.1'")
     dev = Player('Zed', ['Mining', 5, 75], [], setup=roster)
     players = (old, new, dev)
     for p in players:
@@ -604,12 +760,33 @@ def test_update_notice():
         for p in players:
             p.lua.globals().SlashCmdList.GUILDFORGE('sync')
         run(list(players), steps=120)
-    def notices(p):
-        return [m for m in p.lua.globals().PRINTED.values() if ' is out (' in m]
-    ok = len(notices(old)) == 1 and '1.3.0' in notices(old)[0] and not notices(new) and not notices(dev) \
-        and old.lua.eval('GF_NS.newestVersion') == '1.3.0'
-    check('update notice: once, only for older versions', ok,
-          '%s | %s | %s' % (notices(old), notices(new), notices(dev)))
+    notices = [p.printed(' is out (') for p in players]
+    ok = len(notices[0]) == 1 and '1.4.1' in notices[0][0] and not notices[1] and not notices[2] \
+        and old.lua.eval('GF_NS.newestVersion') == '1.4.1'
+    check('update notice: once, only for older versions', ok, str(notices))
+
+
+def test_older_versions(old):
+    # 1.3.x can't read 1.4.0's messages: it hears that 1.4.0 is out, and the two don't mix data. 1.4.0 shows it
+    # online with its version. 1.4.0 clients don't answer each other's notices on the old channel.
+    roster = "ROSTER={{'Kota',true},{'Bob',true},{'Zed',true}};" + PRINTS
+    kota = Player('Kota', ['Tailoring', 50, 75], ['Bolt of Linen Cloth'], setup=roster + "ADDON_VERSION='1.4.0'")
+    bob = Player('Bob', ['Cooking', 50, 75], ['Spiced Wolf Meat'], setup=roster + "ADDON_VERSION='1.4.0'")
+    zed = Player('Zed', ['Tailoring', 60, 75], ['Linen Cloak'], setup=roster + "ADDON_VERSION='1.3.4'", source=old)
+    players = [kota, bob, zed]
+    for p in players:
+        p.fire('PLAYER_LOGIN')
+        p.fire('TRADE_SKILL_SHOW')
+    log = []
+    run(players, steps=400, log=log)
+    told = zed.printed('GuildForge 1.4.0 is out')
+    mixed = 'Zed' in kota.members() or 'Kota' in zed.members() or 'Bob' in zed.members()
+    synced = kota.members().get('Bob') == (1, 1) and bob.members().get('Kota') == (1, 1)
+    seen = kota.lua.eval("GF_NS.versionLabel('zed-livingflame')")
+    legacy = [m for who, prefix, m in log if prefix == 'GFORGE' and who in ('Kota', 'Bob')]
+    ok = len(told) == 1 and not mixed and synced and seen == 'v1.3.4' and len(legacy) <= 4
+    check('older versions: told 1.4.0 is out, no data mixed, shown with their version, no notice ping-pong', ok,
+          'told=%s mixed=%s synced=%s seen=%r legacy=%s' % (told, mixed, synced, seen, legacy))
 
 
 def test_tab_clears_search():
@@ -644,7 +821,7 @@ def test_guild_bank_requests():
     counts, buttons = g.GF_TEST_view()
     check('guild bank: stock shown on reagent lines', 'Guild bank: 120' in counts, counts)
     # Ten on the shopping list: 10 Linen Cloth needed, 3 in bags, so ask for 7.
-    a.lua.execute("GuildForgeDB.shopping['Tailoring|Bolt of Linen Cloth']=10")
+    a.lua.execute("GuildForgeDB.shopping['Tailoring|'..MOCK_SPELL('Bolt of Linen Cloth')]=10")
     g.GF_TEST_tab('Tailoring')
     _, buttons = g.GF_TEST_view()
     get = buttons['Get mats from guild bank']
@@ -688,38 +865,18 @@ def test_guild_bank_requests():
           and 'Craft order via guild bank' not in buttons, str(list(buttons)))
 
 
-def test_big_guild():
-    names = ['Member%02d' % i for i in range(12)]
-    roster = 'ROSTER={' + ','.join("{'%s',true}" % n for n in names) + '}'
-    profs = ['Alchemy', 'Blacksmithing', 'Enchanting', 'Engineering', 'Leatherworking', 'Tailoring']
-    players = []
-    for i, n in enumerate(names[:-1]):
-        p = Player(n, [profs[i % len(profs)], 100, 150], ['Recipe %d-%d' % (i, k) for k in range(20)], setup=roster)
-        p.fire('PLAYER_LOGIN')
-        p.fire('TRADE_SKILL_SHOW')
-        players.append(p)
-    run(players, steps=300)
-    late = Player(names[-1], ['Cooking', 50, 75], ['Spiced Wolf Meat'], setup=roster)
-    late.fire('PLAYER_LOGIN')
-    players.append(late)
-    run(players, steps=600)
-    seen = late.members()
-    complete = all(seen.get(n) == (1, 20) for n in names[:-1])
-    check('12-player guild: a late login downloads everyone, nothing refused', complete and throttled(players) == 0,
-          'complete=%s, refused=%d' % (complete, throttled(players)))
-
-
 NEWS_HELPERS = r"""
   -- Board and news as plain strings, and the text of the rows the window shows.
   function GF_TEST_board()
     local out={}
-    for _,r in ipairs(GF_NS.allRequests()) do out[#out+1]=r.who..'|'..r.name..'|'..r.qty..'|'..(r.takenBy or '')..'|'..(r.note or '') end
+    for _,r in ipairs(GF_NS.allRequests()) do out[#out+1]=r.who..'|'..GF_NS.requestName(r)..'|'..r.qty..'|'..(r.takenBy or '')..'|'..(r.note or '') end
     return table.concat(out,';')
   end
   function GF_TEST_news()
     local out={}
     for _,e in ipairs(GF_NS.newsList()) do
-      out[#out+1]=e.who..' '..e.kind..' '..(e.prof or '')..' '..tostring(e.value or e.name or '')..(e.first and ' first' or '')..(e.other and (' for '..e.other) or '')
+      local what=e.r and GF_NS.recipeName(e.prof,e.r) or tostring(e.value or '')
+      out[#out+1]=e.who..' '..e.kind..' '..(e.prof or '')..' '..what..(e.first and ' first' or '')..(e.other and (' for '..e.other) or '')
     end
     return table.concat(out,';')
   end
@@ -732,24 +889,6 @@ NEWS_HELPERS = r"""
     return table.concat(out,' / ')
   end
 """
-
-
-def bot_view(player):
-    """The Discord bot's view of a player's saved data."""
-    import importlib.util
-    import tempfile
-    spec = importlib.util.spec_from_file_location('guildforge_discord', os.path.join(HERE, '..', 'companion', 'guildforge_discord.py'))
-    bot = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(bot)
-    with tempfile.TemporaryDirectory() as folder:
-        path = os.path.join(folder, 'GuildForge.lua')
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(player.lua.globals().GF_TEST_saved())
-        bucket, members = next(iter(bot.merge_members([path]).items()))
-        extras = bot.merge_extras([path])[bucket]
-    # The test clock runs in 2025; the bot's three-day cutoff uses the real one.
-    bot.time.time = lambda: player.lua.globals().CLOCK
-    return bot, bot.GuildData(bucket, members, 0, extras['news'], extras['requests'])
 
 
 def guild_of(names, setup=''):
@@ -790,8 +929,8 @@ def test_guild_news():
     run([kota, bob])
     seen = kota.lua.globals().GF_TEST_news()
     check('news: a leveling spree stays one line', seen.count('skill Tailoring') == 1 and 'skill Tailoring 75' in seen, seen)
-    bot, guild = bot_view(kota)
-    lines = [bot.news_line(e) for e in guild.news]
+    bot, guild, _ = bot_view(kota)
+    lines = [bot.news_line(e, guild.names) for e in guild.news]
     check('Discord bot: guild news lines', '📈 **Bob Smith** reached **75** Tailoring' in lines
           and '📜 **Bob Smith** learned **Brown Linen Shirt** (Tailoring) ⭐ *first in the guild*' in lines, str(lines))
     k = kota.lua.globals()
@@ -900,7 +1039,7 @@ def test_request_board():
     req = buttons['Request']
     req.__scripts.OnClick(req)
     dialog = k.GuildForgeRequestDialog
-    opened = dialog.__shown and dialog.qty.GetText(dialog.qty) == '1'
+    opened = dialog.__shown and dialog.qty.GetText(dialog.qty) == '1' and dialog.title.__text == 'Request Bolt of Linen Cloth'
     dialog.plus.__scripts.OnClick(dialog.plus)
     dialog.note.SetText(dialog.note, 'have the mats')
     dialog.post.__scripts.OnClick(dialog.post)
@@ -919,16 +1058,16 @@ def test_request_board():
     whisper = b.WHISPERS[1]
     taken = 'Kota Arkbinky|Bolt of Linen Cloth|2|Bob Smith|have the mats'
     check('requests: taking one whispers the poster and shows for everyone', whisper is not None and whisper.to == 'Kota Arkbinky'
-          and k.GF_TEST_board() == taken and c.GF_TEST_board() == taken,
+          and 'Bolt of Linen Cloth' in whisper.m and k.GF_TEST_board() == taken and c.GF_TEST_board() == taken,
           '%s | %s | %s' % (whisper and whisper.m, k.GF_TEST_board(), c.GF_TEST_board()))
-    # A guildmate who logs in later catches up from Kota's summary.
+    # A guildmate who logs in later catches up from Kota's check-in.
     dave = Player('Dave', ['Mining', 30, 75], [], 'CAMWOW US2 Realm 1 PvE', surname='Jones', setup=(
         "ROSTER={{'Kota Arkbinky',true},{'Bob Smith',true},{'Cara Lee',true},{'Dave Jones',true}}" + BANK_HELPERS + NEWS_HELPERS))
     dave.fire('PLAYER_LOGIN')
     run([kota, bob, cara, dave])
     d = dave.lua.globals()
     check('requests: a late login catches up', d.GF_TEST_board() == taken, d.GF_TEST_board())
-    bot, guild = bot_view(dave)
+    bot, guild, _ = bot_view(dave)
     msg = bot.build_requests(guild)
     check('Discord bot: /requests', msg['fields'] and msg['fields'][0][0] == 'Tailoring (1)'
           and '2× **Bolt of Linen Cloth** for Kota Arkbinky' in msg['fields'][0][1] and 'Bob Smith is on it' in msg['fields'][0][1]
@@ -938,11 +1077,12 @@ def test_request_board():
     run([kota, bob, cara, dave])
     check('requests: done takes it off every board', all(p.lua.globals().GF_TEST_board() == '' for p in (kota, bob, cara, dave)),
           ' | '.join(p.lua.globals().GF_TEST_board() for p in (kota, bob, cara, dave)))
-    credit = 'Bob Smith filled Tailoring 2 for Kota Arkbinky'
+    credit = 'Bob Smith filled Tailoring Bolt of Linen Cloth for Kota Arkbinky'
     check('requests: the crafter is credited in guild news', credit in k.GF_TEST_news() and credit in b.GF_TEST_news(),
           '%s | %s' % (k.GF_TEST_news(), b.GF_TEST_news()))
     # Cancelled while Dave was away: his next sync drops it.
-    kota.lua.eval("GF_NS.postRequest('Tailoring','Bolt of Linen Cloth',1)")
+    post = "GF_NS.postRequest('Tailoring',tostring(MOCK_SPELL('Bolt of Linen Cloth')),1)"
+    kota.lua.eval(post)
     run([kota, bob, cara, dave])
     kota.lua.eval("GF_NS.closeRequest(GF_NS.allRequests()[1].id,false)")
     run([kota, bob, cara])
@@ -952,7 +1092,7 @@ def test_request_board():
     check('requests: one cancelled while you were away is dropped on sync', stale != '' and d.GF_TEST_board() == '',
           '%r -> %r' % (stale, d.GF_TEST_board()))
     # Old requests close themselves after three days.
-    kota.lua.eval("GF_NS.postRequest('Tailoring','Bolt of Linen Cloth',1)")
+    kota.lua.eval(post)
     run([kota, bob])
     b.CLOCK = b.CLOCK + 3 * 86400 + 60
     check('requests: expire after three days', b.GF_TEST_board() == '', b.GF_TEST_board())
@@ -961,26 +1101,27 @@ def test_request_board():
 SPANISH = r"""
   SPELLS={[3908]='Sastrería',[2259]='Alquimia',[2018]='Herrería',[7411]='Encantamiento',[4036]='Ingeniería',
     [2108]='Peletería',[2575]='Minería',[8613]='Desuello',[2550]='Cocina',[3273]='Primeros auxilios',[7620]='Pesca',
-    [3914]='Rollo de paño de lino',[2387]='Capa de lino'}
-  function GetSpellInfo(id) return SPELLS[id] end
+    [18560]='Tela lunar',[17187]='Transmutar: arcanita'}
+  -- The same recipes as on an English client (same IDs), named in Spanish here.
+  TRANSLATE={['Rollo de paño de lino']='Bolt of Linen Cloth',['Capa de lino']='Linen Cloak'}
+  local base=GetSpellInfo
+  function GetSpellInfo(id) return SPELLS[id] or base(id) end
   function GetLocale() return 'esES' end
-  SPELLS[18560]='Tela lunar'; SPELLS[17187]='Transmutar: arcanita'
-  RECIPE_SPELLS={['Rollo de paño de lino']=3914,['Capa de lino']=2387}
-  RECIPE_ITEMS={['Rollo de paño de lino']=2996,['Capa de lino']=2570}
-  function GetTradeSkillItemLink(i) return '|Hitem:'..(RECIPE_ITEMS[TS_RECIPES[i]] or 1)..'::|h[x]|h' end
   -- Pablo knows Mooncloth, three days to go.
   function IsPlayerSpell(id) return id==18560 end
   function GetSpellCooldown(id) if id==18560 then return GetTime(),3*86400 end return 0,0 end
-  function GetTradeSkillRecipeLink(i) local id=RECIPE_SPELLS[TS_RECIPES[i]]; return id and ('|Hspell:'..id..'|h[x]|h') end
 """
 ENGLISH = r"""
-  SPELLS={[3908]='Tailoring',[3914]='Bolt of Linen Cloth',[2387]='Linen Cloak',[18560]='Mooncloth',[17187]='Transmute: Arcanite'}
-  RECIPE_ITEMS={['Bolt of Linen Cloth']=2996,['Linen Cloak']=2570}
-  function GetTradeSkillItemLink(i) return '|Hitem:'..(RECIPE_ITEMS[TS_RECIPES[i]] or 1)..'::|h[x]|h' end
-  function GetItemInfo(id) if id==9999 then return 'Linen Hood' end end
-  local old=GetSpellInfo
-  function GetSpellInfo(id) return SPELLS[id] or old(id) end
+  SPELLS={[18560]='Mooncloth',[17187]='Transmute: Arcanite',[555555]='Linen Hood'}
+  ITEM_NAMES[9999]='Linen Hood'
+  local base=GetSpellInfo
+  function GetSpellInfo(id) return SPELLS[id] or base(id) end
 """
+
+
+def recipe_names(player, prof):
+    return player.lua.execute("""local _,r=GF_NS.gather('%s'); local out={}
+      for _,x in ipairs(r) do out[#out+1]=x.name end table.sort(out) return table.concat(out,',')""" % prof)
 
 
 def test_spanish_client():
@@ -991,57 +1132,51 @@ def test_spanish_client():
         p.fire('PLAYER_LOGIN')
     run([pablo, bob], steps=60)
     pablo.fire('TRADE_SKILL_SHOW')
+    bob.fire('TRADE_SKILL_SHOW')
     run([pablo, bob])
     view = bob.view('Pablo')
-    recipes = bob.lua.execute("local out={} for who,r in pairs(GuildForgeDB.guilds[next(GuildForgeDB.guilds)].members) do if who:find('Pablo') then for _,n in ipairs(r.recipes.Tailoring or {}) do out[#out+1]=n end end end table.sort(out) return table.concat(out,',')")
     check('Spanish client: professions recognised and shared as Tailoring', view is not None and view[0] == 'Tailoring' and view[1] == 'Tailoring', str(view))
-    check('Spanish client: recipes shown in English for an English guildmate', recipes == 'Bolt of Linen Cloth,Linen Cloak', recipes)
-    # Settled: further check-ins don't send the list again.
+    names, pablo_names = recipe_names(bob, 'Tailoring'), recipe_names(pablo, 'Tailoring')
+    check('languages: one recipe list, each guildmate reads it in their own language',
+          names == 'Bolt of Linen Cloth,Linen Cloak' and pablo_names == 'Capa de lino,Rollo de paño de lino', '%s | %s' % (names, pablo_names))
+    # Settled: further check-ins don't send the list or its reagents again.
     sent = 0
     for _ in range(3):
         bob.lua.globals().SlashCmdList.GUILDFORGE('sync')
         pablo.lua.globals().SlashCmdList.GUILDFORGE('sync')
-        for _ in range(150):
-            for p in (pablo, bob):
-                p.step()
-            for p in (pablo, bob):
-                sent += sum(1 for m in p.lua.globals().OUT.values() if m[2][:2] in ('B|', 'L|', 'F|', 'J|'))
-            deliver([pablo, bob])
+        log = []
+        run([pablo, bob], steps=150, log=log)
+        sent += sum(1 for _, _, m in log if m[:2] in ('L|', 'M|', 'D|', 'N|'))
     check('Spanish client: no re-download loop between languages', sent == 0, '%d list messages' % sent)
-    # Not known in guild: a trainer recipe in Spanish that a guildmate knows in English isn't "unknown", and one
-    # recipe seen at trainers in both languages is listed once, in yours.
+    # Not known in guild: a trainer recipe (by item) a guildmate knows (by spell) isn't "unknown", one listed both
+    # by its spell and its item shows once, and an item the game hasn't loaded yet shows without an error.
     bob.lua.execute("""local t=GuildForgeDB.recipeInfo.Tailoring
-      t['Capa de lino']={link='i2570',source='Trainer',remote=true,reagents={}}
-      t['Gorro de lino']={link='i9999',source='Trainer',remote=true,reagents={}}
-      t['Linen Hood']={link='i9999',source='Trainer',remote=true,reagents={}}""")
-    unknown = list(bob.lua.globals().GF_TEST_unknown('Tailoring').values())
-    check('languages: Not known in guild matches recipes by item', unknown == ['Linen Hood'], str(unknown))
-    # The same, for an item the game hasn't cached yet (no name for its link): one row, named, and no error.
-    bob.lua.execute("""local t=GuildForgeDB.recipeInfo.Tailoring
-      t['Gorro de lino']=nil; t['Linen Hood']=nil
-      t['Botas de lino']={link='i8888',source='Trainer',remote=true,reagents={}}
-      t['Linen Boots']={link='i8888',source='Trainer',remote=true,reagents={}}""")
+      local cloak='i'..MOCK_ITEM('Linen Cloak')
+      t[cloak]={link=cloak,source='Trainer',remote=true,reagents={}}
+      t['i9999']={link='i9999',source='Trainer',remote=true,reagents={}}
+      t['555555']={link='i9999',source='Trainer',remote=true,reagents={}}
+      t['i8888']={link='i8888',source='Trainer',remote=true,reagents={}}""")
     try:
         unknown = list(bob.lua.globals().GF_TEST_unknown('Tailoring').values())
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001
         unknown = [str(e).splitlines()[0]]
-    check('languages: Not known in guild with an item not cached yet', unknown == ['Botas de lino'], str(unknown))
+    check('languages: Not known in guild matches recipes by item and lists each once', unknown == ['Item 8888', 'Linen Hood'], str(unknown))
     # A request in English for a recipe Pablo knows in Spanish: he's told he can make it.
-    bob.lua.eval("GF_NS.postRequest('Tailoring','Bolt of Linen Cloth',2)")
+    bob.lua.eval("GF_NS.postRequest('Tailoring',tostring(MOCK_SPELL('Bolt of Linen Cloth')),2)")
     run([pablo, bob], steps=60)
     can = pablo.lua.eval('GF_NS.requestsYouCanMake()')
     shown = pablo.lua.eval('GF_NS.requestName(GF_NS.allRequests()[1])')
     check('languages: a request is recognised and shown in your language', can == 1 and shown == 'Rollo de paño de lino',
           '%s can make, shown as %r' % (can, shown))
-    # Cooldowns go out under a shared key and show in each reader's language.
+    # Cooldowns go out by ID and show in each reader's language.
     pablo.lua.execute("GF_NS.doRefresh()")
     bob.lua.globals().SlashCmdList.GUILDFORGE('sync')
     run([pablo, bob], steps=80)
     keys = pablo.lua.execute("local out={} for _,b in pairs(GuildForgeDB.guilds) do for w,r in pairs(b.members) do for n in pairs(r.cooldowns or {}) do out[#out+1]=n end end end return table.concat(out,',')")
     bob_cds = bob.lua.execute("local out={} for _,cd in ipairs((GF_NS.gatherCooldowns(nil,''))) do out[#out+1]=GF_NS.cooldownLabel(cd.name) end return table.concat(out,',')")
-    labels = pablo.lua.eval("GF_NS.cooldownLabel('Mooncloth')..'|'..GF_NS.cooldownLabel('Transmute')")
-    check('languages: cooldowns shared under one key, shown in your language',
-          keys == 'Mooncloth' and bob_cds == 'Mooncloth' and labels == 'Tela lunar|Transmutar', '%r | %r | %r' % (keys, bob_cds, labels))
+    labels = pablo.lua.eval("GF_NS.cooldownLabel('18560')..'|'..GF_NS.cooldownLabel('t')")
+    check('languages: cooldowns shared by ID, shown in your language',
+          keys == '18560' and bob_cds == 'Mooncloth' and labels == 'Tela lunar|Transmutar', '%r | %r | %r' % (keys, bob_cds, labels))
 
 
 def test_profession_names():
@@ -1054,12 +1189,10 @@ def test_profession_names():
     run([pablo, bob], steps=60)
     pablo.fire('TRADE_SKILL_SHOW')
     run([pablo, bob])
-    labels = pablo.lua.execute("""local GF=GF_NS
-      if not GF.professionLabel then return 'no professionLabel' end
-      return GF.professionLabel('Tailoring')..','..GF.professionLabel('Herbalism')""")
+    labels = pablo.lua.execute("return GF_NS.professionLabel('Tailoring')..','..GF_NS.professionLabel('Herbalism')")
     check('profession names: shown in your language (Herbalism, with no spell, stays English)',
           labels == 'Sastrería,Herbalism', labels)
-    english = bob.lua.execute("return GF_NS.professionLabel and GF_NS.professionLabel('Tailoring') or 'none'")
+    english = bob.lua.execute("return GF_NS.professionLabel('Tailoring')")
     check('profession names: unchanged on an English client', english == 'Tailoring', english)
     view = bob.view('Pablo')
     check('profession names: still shared under the English key', view is not None and view[0] == 'Tailoring', str(view))
@@ -1072,121 +1205,159 @@ def test_profession_names():
           shown.endswith('took up Sastrería / 2 crafters found'), shown)
 
 
-# 1.3.0: recipe lists by ID. A tailor with 60 recipes, each with a spell named like it.
-ID_RECIPES = ['Tailored Item Number %02d of the Long Recipe List' % i for i in range(1, 61)]
-ID_SETUP = r"""
-  RECIPE_IDS={}
-  for i=1,61 do RECIPE_IDS['Tailored Item Number '..string.format('%02d',i)..' of the Long Recipe List']=20000+i end
-  local byId={}
-  for name,id in pairs(RECIPE_IDS) do byId[id]=name end
-  function GetSpellInfo(id) return byId[id] or 'Spell' end
-  function GetTradeSkillRecipeLink(i) local id=RECIPE_IDS[TS_RECIPES[i]]; return id and ('|Henchant:'..id..'|h[x]|h') end
-"""
-# 1.2.3, the last version that sends lists by name, for the comparisons below (from git history).
-def old_source():
-    import subprocess
-    try:
-        return subprocess.run(['git', 'show', '5c89a69:GuildForge.lua'], cwd=HERE, capture_output=True, check=True,
-                              text=True, encoding='utf-8').stdout
-    except Exception:
-        return None
+def test_filters():
+    # Online only hides offline crafters and recipes nobody online can make; A to Z reorders recipes.
+    kota, bob = guild_of([('Kota', 'Arkbinky', ['Tailoring', 90, 150], ['Woolen Cape', 'Bolt of Linen Cloth']),
+                          ('Bob', 'Smith', ['Tailoring', 120, 150], ['Azure Silk Hood', 'Bolt of Linen Cloth'])])
+    k = kota.lua.globals()
+    kota.lua.execute("ROSTER[2][2]=false")  # Bob logs off
+    kota.fire('GUILD_ROSTER_UPDATE')
+
+    def shown():
+        return kota.lua.execute("""local d=GF_NS.professionData('Tailoring',''); local r,c={},{}
+          for _,x in ipairs(d.fr) do r[#r+1]=x.name end for _,x in ipairs(d.fc) do c[#c+1]=x.character end
+          return table.concat(r,',')..' / '..table.concat(c,',')""")
+    everyone = shown()
+    k.GF_TEST_tab('Tailoring')
+    ticked = k.GF_TEST_checkbox('online')
+    only = shown()
+    kota.lua.execute('GuildForgeDB.ui.onlineOnly=nil; GuildForgeDB.ui.sortAZ=true')
+    az = shown()
+    ok = ticked and everyone.split(' / ')[1] == 'Kota Arkbinky,Bob Smith' \
+        and only == 'Bolt of Linen Cloth,Woolen Cape / Kota Arkbinky' \
+        and az.split(' / ')[0] == 'Azure Silk Hood,Bolt of Linen Cloth,Woolen Cape'
+    check('filters: Online only and A to Z', ok, 'ticked=%s | %s | %s | %s' % (ticked, everyone, only, az))
 
 
-def counting_run(players, steps):
-    """Runs the guild and counts recipe-channel messages each player sends."""
-    counts = {p.name: 0 for p in players}
-    for _ in range(steps):
-        for p in players:
-            p.step()
-        for p in players:
-            counts[p.name] += sum(1 for m in p.lua.globals().OUT.values() if m[1] == 'GFORGE_R')
-        deliver(players)
-    return counts
+def test_welcome():
+    # The welcome tour shows once, a few seconds after the first login, and again from Settings or /gf welcome.
+    click = """local label=...
+      for _,f in ipairs(frames) do if f.__kind=='Button' and f.__text==label and f.__shown~=false then f.__scripts.OnClick(f); return true end end
+      return false"""
+    a = Player('Arcbinky', ['First Aid', 9, 75], [])
+    a.fire('PLAYER_LOGIN')
+    g = a.lua.globals()
+    early = g.GuildForgeWelcome is not None
+    run([a], steps=12)
+    shown = g.GuildForgeWelcome is not None and g.GuildForgeWelcome.__shown and g.GuildForgeDB.settings.welcomeSeen
+    opened = a.lua.eval('function(l) ' + click.replace('local label=...', 'local label=l') + ' end')('Open GuildForge')
+    check('welcome: shown once a few seconds after the first login; Open GuildForge opens the window',
+          not early and shown and opened and not g.GuildForgeWelcome.__shown and g.GuildForgeWindow.__shown,
+          'early=%s shown=%s opened=%s' % (early, shown, opened))
+    # Seen before: not shown again at login, but Settings and /gf welcome bring it back.
+    b = Player('Fortbek', ['First Aid', 9, 75], [], setup="GuildForgeDB={schema=4,settings={welcomeSeen=true}}")
+    b.fire('PLAYER_LOGIN')
+    run([b], steps=12)
+    h = b.lua.globals()
+    quiet = h.GuildForgeWelcome is None
+    h.SlashCmdList.GUILDFORGE('settings')
+    from_settings = b.lua.eval('function(l) ' + click.replace('local label=...', 'local label=l') + ' end')('Show welcome')
+    again = h.GuildForgeWelcome is not None and h.GuildForgeWelcome.__shown
+    h.GuildForgeWelcome.Hide(h.GuildForgeWelcome)
+    h.SlashCmdList.GUILDFORGE('welcome')
+    check('welcome: not shown again at login once seen; Settings and /gf welcome show it',
+          quiet and from_settings and again and h.GuildForgeWelcome.__shown, 'quiet=%s settings=%s again=%s' % (quiet, from_settings, again))
+    # Upgrading to 1.4.0 keeps settings, and players who never saw the tour get it once.
+    c = Player('Zed', ['First Aid', 9, 75], [], setup="GuildForgeDB={settings={scale=1}}")
+    c.fire('PLAYER_LOGIN')
+    run([c], steps=12)
+    check('welcome: shown once to players upgrading from an older version', c.lua.globals().GuildForgeWelcome is not None
+          and c.lua.globals().GuildForgeWelcome.__shown)
 
 
-def tailor_pair(source=None, bob_source=None):
+# A tailor with 60 recipes, for the message counts below.
+ID_RECIPES = ['Tailored Item Number %02d of the Long Recipe List' % i for i in range(1, 62)]
+
+
+def tailor_pair(source=None):
     roster = "ROSTER={{'Kota',true},{'Bob',true}};"
-    kota = Player('Kota', ['Tailoring', 150, 225], ID_RECIPES, setup=roster + ID_SETUP, source=source)
-    bob = Player('Bob', ['Mining', 50, 75], [], setup=roster + ID_SETUP, source=bob_source)
+    kota = Player('Kota', ['Tailoring', 150, 225], ID_RECIPES[:60], setup=roster, source=source)
+    bob = Player('Bob', ['Mining', 50, 75], [], setup=roster, source=source)
     for p in (kota, bob):
         p.fire('PLAYER_LOGIN')
-    counting_run([kota, bob], 40)
+    run([kota, bob], steps=40)
     kota.fire('TRADE_SKILL_SHOW')
     return kota, bob
 
 
-def test_id_sync(old_source):
-    # The same 60-recipe list, sent by 1.2.3 (names) and by 1.3.0 (IDs).
-    kota, bob = tailor_pair(source=old_source, bob_source=old_source)
-    old_sent = counting_run([kota, bob], 400)['Kota']
-    kota, bob = tailor_pair()
-    new_sent = counting_run([kota, bob], 400)['Kota']
-    got = bob.members().get('Kota')
-    check('1.3.0: a recipe list takes fewer messages by ID', got == (1, 60) and new_sent < old_sent * 0.8,
-          'Bob sees %s; %d messages by ID vs %d by name' % (got, new_sent, old_sent))
-    # Learning one recipe sends just the change.
-    kota.lua.globals().TS_RECIPES = kota.lua.table(*(ID_RECIPES + ['Tailored Item Number 61 of the Long Recipe List']))
-    kota.fire('TRADE_SKILL_UPDATE')
-    sent = counting_run([kota, bob], 100)['Kota']
-    got = bob.members().get('Kota')
-    check('1.3.0: a new recipe sends only the change', got == (1, 61) and sent <= 2, 'Bob sees %s after %d messages' % (got, sent))
-    # A guildmate who missed the change (holding an older list) pulls the whole list instead.
-    bob.lua.execute("for _,b in pairs(GuildForgeDB.guilds) do for w,r in pairs(b.members) do if w:find('Kota') then r.recipeRaw.Tailoring={'x'} end end end")
-    kota.lua.globals().TS_RECIPES = kota.lua.table(*ID_RECIPES)
-    kota.fire('TRADE_SKILL_UPDATE')  # dropped back to 60 can't happen in game, but the window says so
-    kota.lua.globals().TS_RECIPES = kota.lua.table(*(ID_RECIPES + ['Tailored Item Number 61 of the Long Recipe List']))
-    bob.lua.globals().SlashCmdList.GUILDFORGE('sync')
-    counting_run([kota, bob], 400)
-    raw = bob.lua.execute("for _,b in pairs(GuildForgeDB.guilds) do for w,r in pairs(b.members) do if w:find('Kota') then return #r.recipeRaw.Tailoring end end end")
-    check('1.3.0: a guildmate out of step pulls the whole list', raw == 61, 'Bob holds %s' % raw)
-    # The Discord bot reads the saved names, not the IDs.
-    bot, guild = bot_view(bob)
-    msg = str(bot.build_crafts(guild, 'Kota', 'Tailoring'))
-    check('1.3.0: Discord bot shows recipe names', 'Tailored Item Number 01' in msg and '61 recipes' in msg and '200' not in msg, msg[:200])
-
-
-def test_mixed_versions(old_source):
-    # 1.3.0 and 1.2.3 in one guild: each sees the other's recipes, and check-ins settle with no list re-sent.
-    roster = "ROSTER={{'Kota',true},{'Bob',true}};"
-    kota = Player('Kota', ['Tailoring', 150, 225], ID_RECIPES[:20], setup=roster + ID_SETUP)
-    bob = Player('Bob', ['Tailoring', 120, 225], ID_RECIPES[20:30], setup=roster + ID_SETUP, source=old_source)
-    for p in (kota, bob):
+def tailor_guild(source=None):
+    """Three tailors with overlapping 40-recipe lists share them; then a guildmate logs in. Messages per phase."""
+    names = ['Kota', 'Bob', 'Cara', 'Dave']
+    roster = 'ROSTER={' + ','.join("{'%s',true}" % n for n in names) + '}'
+    players = []
+    for n, recipes in zip(names, [ID_RECIPES[0:40], ID_RECIPES[20:60], ID_RECIPES[10:50]]):
+        p = Player(n, ['Tailoring', 150, 225], recipes, setup=roster, source=source)
         p.fire('PLAYER_LOGIN')
         p.fire('TRADE_SKILL_SHOW')
-    counting_run([kota, bob], 500)
-    ok = kota.members().get('Bob') == (1, 10) and bob.members().get('Kota') == (1, 20)
-    check('mixed 1.3.0 and 1.2.3: both see each other', ok, 'Kota sees %s, Bob sees %s' % (kota.members().get('Bob'), bob.members().get('Kota')))
-    lists = 0
-    for _ in range(3):
-        for p in (kota, bob):
-            p.lua.globals().SlashCmdList.GUILDFORGE('sync')
-        lists += sum(counting_run([kota, bob], 150).values())
-    check('mixed 1.3.0 and 1.2.3: check-ins settle (no lists re-sent)', lists <= 6, '%d recipe messages' % lists)
-    # Kota learns a recipe while Bob (1.2.3) is online: Bob gets it.
-    kota.lua.globals().TS_RECIPES = kota.lua.table(*ID_RECIPES[:21])
+        players.append(p)
+    sharing = run(players, steps=400)
+    dave = Player('Dave', ['Mining', 50, 75], [], setup=roster, source=source)
+    dave.fire('PLAYER_LOGIN')
+    late = run(players + [dave], steps=400)
+    return sharing, late, dave
+
+
+def test_efficiency(old):
+    # The same lists from 1.3.4 and from 1.4.0: reagents go out once per guild, not once per crafter.
+    sharing, late, dave = tailor_guild()
+    got = dave.members()
+    complete = all(got.get(n) == (1, 40) for n in ('Kota', 'Bob', 'Cara')) and details_got(dave, 'Tailoring') == 60
+    if old:
+        old_sharing, old_late, _ = tailor_guild(old)
+        check('1.4.0: three tailors share their lists, and a late login catches up, in half the messages of 1.3.4',
+              complete and sharing <= old_sharing * 0.5 and late <= old_late * 0.5,
+              'sharing %d vs %d, late login %d vs %d, Dave sees %s' % (sharing, old_sharing, late, old_late, got))
+        print('     three tailors sharing: %d messages (1.3.4: %d); a late login: %d (1.3.4: %d)' % (sharing, old_sharing, late, old_late))
+    else:
+        check('1.4.0: three tailors share their lists, and a late login catches up', complete, str(got))
+    kota, bob = tailor_pair()
+    log = []
+    run([kota, bob], steps=400, log=log)
+    sent = sum(1 for who, _, _ in log if who == 'Kota')
+    got = bob.members().get('Kota')
+    check('1.4.0: one 60-recipe list with reagents in 7 messages', got == (1, 60) and details_got(bob, 'Tailoring') == 60
+          and sent <= 7, 'Bob sees %s after %d messages' % (got, sent))
+    # Learning one recipe sends just the change, and its reagents when asked.
+    kota.lua.globals().TS_RECIPES = kota.lua.table(*ID_RECIPES)
     kota.fire('TRADE_SKILL_UPDATE')
-    counting_run([kota, bob], 200)
-    check('mixed 1.3.0 and 1.2.3: a change reaches the older version', bob.members().get('Kota') == (1, 21), str(bob.members().get('Kota')))
+    log = []
+    run([kota, bob], steps=100, log=log)
+    got = bob.members().get('Kota')
+    kinds = sorted(m[:1] for _, _, m in log)
+    check('1.4.0: a new recipe sends only the change, then its reagents once asked', got == (1, 61)
+          and kinds == ['D', 'N', 'U'] and details_got(bob, 'Tailoring') == 61, 'Bob sees %s after %s' % (got, kinds))
+    # A guildmate who missed the change (holding another list) pulls the whole list instead.
+    bob.lua.execute("for _,b in pairs(GuildForgeDB.guilds) do for w,r in pairs(b.members) do if w:find('Kota') then r.recipes.Tailoring={'1'} end end end")
+    bob.lua.globals().SlashCmdList.GUILDFORGE('sync')
+    run([kota, bob], steps=400)
+    check('1.4.0: a guildmate out of step pulls the whole list', bob.members().get('Kota') == (1, 61), str(bob.members().get('Kota')))
+    # The Discord bot shows names, not IDs.
+    bot, guild, _ = bot_view(bob)
+    msg = str(bot.build_crafts(guild, 'Kota', 'Tailoring'))
+    check('Discord bot: shows recipe names from GuildForgeNames', 'Tailored Item Number 01' in msg and '61 recipes' in msg
+          and 'Recipe 1' not in msg, msg[:200])
 
 
 if __name__ == '__main__':
     test_load('GuildForge')
     test_load('GuildCraft')
+    test_encoding()
     test_sync('normal realm')
     test_sync("realm with an apostrophe (Nek'Rosh)", realm="Nek'Rosh")
     test_sync('Classic answers the chat-lockdown check with 0', restricted=0)
     test_sync('second player logs in later', realm="Nek'Rosh", late=True)
+    test_reset()
     test_trainer()
     test_profession_swap(offline=False)
     test_profession_swap(offline=True)
     test_big_profession()
     test_big_guild()
+    test_reagents_asked_once()
     test_forever_surnames()
     test_forever_mixed_realms()
     test_forever_restricted()
     test_forever_profession_window()
-    test_forever_catalog_cleared()
-    test_unknown_sorted_by_skill()
+    test_unknown_sorted()
     test_message_log()
     test_discord_bot()
     test_forever_cooldowns()
@@ -1200,11 +1371,13 @@ if __name__ == '__main__':
     test_request_board()
     test_spanish_client()
     test_profession_names()
+    test_filters()
+    test_welcome()
     old = old_source()
+    test_efficiency(old)
     if old:
-        test_id_sync(old)
-        test_mixed_versions(old)
+        test_older_versions(old)
     else:
-        print('SKIP 1.3.0 comparisons (needs the git history for 1.2.3)')
+        print('SKIP older-version tests (needs the git history for 1.3.4)')
     print('\n%d failed' % len(failures) if failures else '\nall passed')
     sys.exit(1 if failures else 0)

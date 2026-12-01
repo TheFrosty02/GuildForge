@@ -16,12 +16,14 @@ VERSION=VERSION:gsub('^v','')
 -- addon's private table, which WoW passes in second (and the tests use to look inside).
 local GF=select(2,...)
 if type(GF)~='table' then GF={} end
--- Hidden guild addon-message channels: professions and roll calls, and recipe data.
-local PREFIX='GFORGE'
-local RECIPE_PREFIX='GFORGE_R'
+-- Hidden guild addon-message channels. 1.4.0 moved to new ones and shares by ID only, so older versions and
+-- 1.4.0 can't mix data; the old channel only carries version notices (see GF.heardLegacy).
+local PREFIX='GFORGE2'          -- check-ins, roll calls, requests
+local RECIPE_PREFIX='GFORGE2R'  -- recipe lists, reagents, cooldowns, trainer recipes
+local LEGACY_PREFIX='GFORGE'    -- 1.3.x and older
 local frame=CreateFrame('Frame')
 local window, status, searchBox, scrollFrame, scrollContent
-local headerIcon, headerTitle, headerSub, matsCheck
+local headerIcon, headerTitle, headerSub, matsCheck, onlineCheck, sortButton
 local minimapButton
 local tabs={}
 local selectedTab='All'
@@ -95,6 +97,9 @@ end
 -- tabs, saved data and guild messages by the English name. Skill-line IDs are the same in every language.
 GF.SKILL_LINES={[171]='Alchemy',[164]='Blacksmithing',[333]='Enchanting',[202]='Engineering',[182]='Herbalism',
   [165]='Leatherworking',[186]='Mining',[393]='Skinning',[197]='Tailoring',[185]='Cooking',[129]='First Aid',[356]='Fishing'}
+-- And back: a profession's skill line, which is how guild messages name it.
+GF.SKILL_ID={}
+for id,english in pairs(GF.SKILL_LINES) do GF.SKILL_ID[english]=id end
 -- Apprentice spells, named like their profession (Herbalism's spell is "Herb Gathering", so it's listed by hand).
 GF.PROFESSION_SPELLS={Alchemy=2259,Blacksmithing=2018,Enchanting=7411,Engineering=4036,Leatherworking=2108,
   Mining=2575,Skinning=8613,Tailoring=3908,Cooking=2550,['First Aid']=3273,Fishing=7620}
@@ -187,8 +192,10 @@ local clearMyData, handleSummary, handleAsk
 local function releaseSearchFocus()
   if searchBox and searchBox:HasFocus() then searchBox:ClearFocus() end
 end
--- requestUpdate: guild data changed (rebuild tooltip index too); requestRedraw: only bags/time changed.
-local function requestUpdate() updatePending=true; indexDirty=true end
+-- requestUpdate: guild data changed (rebuild cached profession data and the tooltip index); requestRedraw: only
+-- bags/time changed.
+GF.dataVersion=0
+local function requestUpdate() updatePending=true; indexDirty=true; GF.dataVersion=GF.dataVersion+1 end
 local function requestRedraw() updatePending=true end
 local scanRecipes, queueRecipes
 local db, recipeInfo, lastBroadcast= nil, nil, 0
@@ -353,13 +360,23 @@ function GF.windowSkills()
   GuildForgeDB.windowSkills[k]=GuildForgeDB.windowSkills[k] or {}
   return GuildForgeDB.windowSkills[k]
 end
+-- Saved data. 1.4.0 (schema 4) saves recipes by ID only; anything older is cleared once, keeping only the
+-- window, minimap and tooltip settings. Names for the Discord bot are in GuildForgeNames (see GF.saveNames).
+GF.SCHEMA=4
 function GF.initDB()
-  GuildForgeDB=GuildForgeDB or {}
+  local old=type(GuildForgeDB)=='table' and GuildForgeDB or {}
+  if old.schema~=GF.SCHEMA then
+    local function keep(t) return type(t)=='table' and t or nil end
+    GF.wasReset=next(old)~=nil
+    GuildForgeDB={schema=GF.SCHEMA,settings=keep(old.settings),minimap=keep(old.minimap),ui=keep(old.ui)}
+    GuildForgeNames=nil
+  end
   GuildForgeDB.guilds=GuildForgeDB.guilds or {}
-  -- Recipe details (crafted item + reagents) are shared by name, independent of who knows them.
+  -- Recipe details by profession and recipe ID: what it makes, its reagents and skill levels (the same for every
+  -- crafter, so kept once), plus recipes seen at trainers.
   GuildForgeDB.recipeInfo=GuildForgeDB.recipeInfo or {}
   GuildForgeDB.minimap=GuildForgeDB.minimap or {angle=200,hide=false}
-  GuildForgeDB.ui=GuildForgeDB.ui or {tab='All',matsOnly=false}
+  GuildForgeDB.ui=GuildForgeDB.ui or {}
   GuildForgeDB.shopping=GuildForgeDB.shopping or {}
   GuildForgeDB.settings=GuildForgeDB.settings or {}
   -- Profession names learned on this client language, kept so the next login finds them before any window opens.
@@ -374,35 +391,12 @@ function GF.initDB()
   if s.syncOnLogin==nil then s.syncOnLogin=true end
   if s.quiet==nil then s.quiet=false end
   if s.tooltips==nil then s.tooltips=true end
+  if type(GuildForgeNames)~='table' then GuildForgeNames={} end
   db=tempMembers
   recipeInfo=GuildForgeDB.recipeInfo
-  -- 1.0.9 and earlier shared Forever's whole profession window (every unlearned recipe) as "Not known in
-  -- guild". Clear what was received once; trainer visits fill the list again.
-  if GF.forever and not GuildForgeDB.catalogV2 then
-    for _,list in pairs(recipeInfo) do
-      for name,info in pairs(list) do
-        if type(info)=='table' and info.remote and info.source=='Trainer' then list[name]=nil end
-      end
-    end
-  end
-  GuildForgeDB.catalogV2=true
-  -- 1.1.0 and earlier tracked every recipe as a cooldown on Forever (see GF.noteRecipeCooldown). Clear the
-  -- ready ones once; real cooldowns come back the next time they're used.
-  if GF.forever and not GuildForgeDB.cooldownsV2 then
-    for _,guild in pairs(GuildForgeDB.guilds) do
-      for _,record in pairs(guild.members or {}) do
-        for name,cd in pairs(type(record)=='table' and record.cooldowns or {}) do
-          if type(cd)=='table' and (cd.readyAt or 0)<=((time and time()) or 0) then record.cooldowns[name]=nil end
-        end
-      end
-    end
-  end
-  GuildForgeDB.cooldownsV2=true
-  -- 1.2.0 added the Home tab; open there once, then remember whatever tab was last used.
-  if not GuildForgeDB.homeV1 then GuildForgeDB.ui.tab='Home'; GuildForgeDB.homeV1=true end
   selectedTab=professionIcons[GuildForgeDB.ui.tab or ''] and GuildForgeDB.ui.tab or 'Home'
 end
--- A record keeps recipes and cooldowns only for professions it still has (after someone drops one).
+-- Your record keeps recipes and cooldowns only for professions you still have (after you drop one).
 -- Returns whether any recipes, and whether any cooldowns, were removed.
 function GF.dropRemovedProfessions(record)
   local has={}
@@ -411,13 +405,8 @@ function GF.dropRemovedProfessions(record)
   for prof in pairs(record.recipes or {}) do
     if not has[prof] then record.recipes[prof]=nil; recipesDropped=true end
   end
-  for _,field in ipairs({'recipeUpdated','recipeRaw','recipeIds'}) do
-    for prof in pairs(record[field] or {}) do
-      if not has[prof] then record[field][prof]=nil end
-    end
-  end
-  for name,cd in pairs(record.cooldowns or {}) do
-    if type(cd)=='table' and cd.prof and not has[cd.prof] then record.cooldowns[name]=nil; cooldownsDropped=true end
+  for k,cd in pairs(record.cooldowns or {}) do
+    if type(cd)=='table' and cd.prof and not has[cd.prof] then record.cooldowns[k]=nil; cooldownsDropped=true end
   end
   return recipesDropped,cooldownsDropped
 end
@@ -427,13 +416,15 @@ local function save()
   local name=key()
   local previous=db[name] or {}
   local professions=scan()
-  db[name]={professions=professions,updated=now(),localPlayer=true,recipes=previous.recipes or {},recipeUpdated=previous.recipeUpdated or {},cooldowns=previous.cooldowns or {},cdStamp=previous.cdStamp}
+  db[name]={professions=professions,updated=now(),localPlayer=true,recipes=previous.recipes or {},cooldowns=previous.cooldowns or {},cdStamp=previous.cdStamp}
+  if GF.professionHash(previous.professions)~=GF.professionHash(professions) then requestUpdate() end
   -- Right after login the skill list can briefly be empty; only prune once the game has reported skills.
   local loaded=#professions>0 or (GetNumSkillLines and GetNumSkillLines()>0)
   if #professions>0 then GF.skillNews(name,previous.professions,professions) end
   if loaded then
-    local _,cooldownsDropped=GF.dropRemovedProfessions(db[name])
+    local recipesDropped,cooldownsDropped=GF.dropRemovedProfessions(db[name])
     if cooldownsDropped then db[name].cdStamp=now() end
+    if recipesDropped then requestUpdate() end
   end
 end
 -- WoW: Forever (Midnight-era API) blocks outgoing addon messages in some situations, such as combat in
@@ -456,70 +447,14 @@ function GF.messagingBlocked()
   end
   return false
 end
--- Outgoing messages wait in one queue per channel and leave at Blizzard's pace (see GF.drainChannel),
--- so the game never has to refuse one. This queue is the professions channel; recipeQueue is the other.
-GF.profQueue={}
+-- Outgoing messages wait in one queue per channel and leave at Blizzard's pace (see GF.drainChannel), so the
+-- game never has to refuse one. GF.profQueue: check-ins and requests; recipeQueue: recipe data; GF.legacyQueue:
+-- version notices for 1.3.x and older.
+GF.profQueue,GF.legacyQueue={},{}
 local function addonSend(payload)
   if not (IsInGuild and IsInGuild()) then return false end
   GF.profQueue[#GF.profQueue+1]=payload
   return true
-end
-local function announce(force)
-  if not (IsInGuild and IsInGuild()) then return end
-  local t=now()
-  -- Skill-ups can fire in bursts: wait out the 15 seconds, then send, instead of skipping the change.
-  if not force and t-lastBroadcast<15 then GF.announceDue=lastBroadcast+15; return end
-  GF.announceDue=nil
-  save()
-  local rec=db[key()]
-  if not rec then return end
-  local entries={}
-  for _,p in ipairs(rec.professions) do
-    entries[#entries+1]=p.name..':'..p.rank..':'..p.max
-  end
-  -- Classic addon messages are small; split into one record per profession. B carries the count so
-  -- receivers can throw away a set that lost a message instead of thinking a profession was dropped.
-  addonSend('B|'..key()..'|'..#entries)
-  for _,entry in ipairs(entries) do addonSend('P|'..key()..'|'..entry) end
-  addonSend('E|'..key())
-  lastBroadcast=t
-end
-local pending={}
-function GF.parseMessage(message,sender)
-  if type(message)~='string' then return end
-  local action,who,extra=message:match('^([^|]+)|([^|]+)|?(.*)$')
-  if not action or not who or who==key() then return end
-  if not senderMatches(sender,who) then return end
-  if action=='S' then handleSummary(who,extra); return end
-  if action=='A' then handleAsk(extra); return end
-  if action=='Q' or action=='R' or action=='Z' or action=='X' or action=='Y' then GF.receiveRequest(action,who,extra); return end
-  if action=='B' then pending[who]={professions={},updated=now(),expected=tonumber(extra)}; return end
-  if action=='P' then
-    local record=pending[who]
-    if not record then return end
-    local name,rank,maximum=extra:match('^([^:]+):(%d+):(%d+)$')
-    if name and #record.professions<16 then
-      record.professions[#record.professions+1]={name=name,rank=tonumber(rank),max=tonumber(maximum)}
-    end
-  elseif action=='E' then
-    local record=pending[who]
-    pending[who]=nil
-    if record and (not record.expected or #record.professions==record.expected) then
-      record.expected=nil
-      table.sort(record.professions,function(a,b) return a.name<b.name end)
-      local old=db[who] or {}
-      record.recipes=old.recipes or {}
-      record.recipeUpdated=old.recipeUpdated or {}
-      record.recipeRaw,record.recipeIds=old.recipeRaw,old.recipeIds
-      record.cooldowns=old.cooldowns or {}
-      -- Forget recipes and cooldowns for professions they no longer have.
-      GF.dropRemovedProfessions(record)
-      GF.skillNews(who,old.professions,record.professions)
-      db[who]=record
-      received=received+1
-      requestUpdate()
-    end
-  end
 end
 -- Recipe sync uses its own prefix and does not alter the proven profession protocol.
 -- Actions: B/I/E full recipe list, D recipe details, H list summary, G pull request, C cooldown, R sync request.
@@ -607,20 +542,25 @@ local function sharedPace()
 end
 GF.pace=sharedPace()
 -- Blizzard gives each channel a burst of 10 messages, refilling at 1 per second. Each channel here keeps a
--- slightly smaller allowance (8, refilling at 0.9 per second) and only sends while it has some left.
-GF.channels={{prefix=PREFIX,allowance=8},{prefix=RECIPE_PREFIX,allowance=8}}
+-- slightly smaller allowance (8, refilling at 0.9 per second) and only sends while it has some left, within the
+-- shared budget above. Check-ins, requests and version notices count as quick replies there.
+GF.channels={{prefix=PREFIX,queue=GF.profQueue,allowance=8,urgent=true},{prefix=RECIPE_PREFIX,queue=recipeQueue,allowance=8},
+  {prefix=LEGACY_PREFIX,queue=GF.legacyQueue,allowance=8,urgent=true}}
+GF.fullSentAt,GF.listTail={},{}
 function GF.drainChannel(channel,elapsed,canSend)
   channel.allowance=math.min(8,channel.allowance+elapsed*0.9)
-  local queue=channel.prefix==PREFIX and GF.profQueue or recipeQueue
-  while canSend and #queue>0 and channel.allowance>=1 and GF.pace.take(channel.prefix,channel.prefix==PREFIX) do
-    local ok,throttled=GF.rawSend(channel.prefix,queue[1])
+  local queue=channel.queue
+  while canSend and #queue>0 and channel.allowance>=1 and GF.pace.take(channel.prefix,channel.urgent) do
+    local payload=queue[1]
+    local ok,throttled=GF.rawSend(channel.prefix,payload)
     if ok then
-      -- Remember when each of our recipe lists finished going out (see queueRecipes).
-      local endKind,endProf
-      if channel.prefix==RECIPE_PREFIX then endKind,endProf=queue[1]:match('^([EK])|[^|]+|([^|]+)$') end
-      if endProf then GF.fullSentAt=GF.fullSentAt or {}; GF.fullSentAt[endProf..'|'..(endKind=='K' and 'ids' or 'names')]=now() end
       table.remove(queue,1); channel.allowance=channel.allowance-1; channel.failures=0
-      if channel.prefix==PREFIX then sent=sent+1 else recipeSent=recipeSent+1 end
+      if channel.prefix==RECIPE_PREFIX then
+        recipeSent=recipeSent+1
+        -- The last part of a recipe list went out: remember when (see queueRecipes).
+        local prof=GF.listTail[payload]
+        if prof then GF.listTail[payload]=nil; GF.fullSentAt[prof]=now() end
+      else sent=sent+1 end
     else
       if throttled then
         channel.allowance=0; GF.pace.hold()
@@ -634,190 +574,338 @@ function GF.drainChannel(channel,elapsed,canSend)
     end
   end
 end
-function GF.queuedCount() return #GF.profQueue+#recipeQueue end
--- Packs items into as few messages as fit in 250 characters: header..item..sep..item...
-function GF.queuePacked(header,items,sep)
-  local chunk
-  for _,item in ipairs(items) do
-    if #header+#item<=250 then
-      if chunk and #chunk+#sep+#item<=250 then
-        chunk=chunk..sep..item
-      else
-        if chunk then recipeQueue[#recipeQueue+1]=chunk end
-        chunk=header..item
-      end
-    end
+function GF.queuedCount() return #GF.profQueue+#recipeQueue+#GF.legacyQueue end
+-- Recipes are saved and shared by ID: the recipe's spell ("3915"), the same in every language, or, when the
+-- game gives no spell, the item it makes ("i2996"). Names come from the game when shown, in your language.
+-- Guild messages carry numbers in base 36 (0-9, a-z) to fit more into each one: recipe 3915 goes out as "30r",
+-- item recipe i2996 as "@2b8", and Tailoring as its skill line 197, "5h".
+local B36='0123456789abcdefghijklmnopqrstuvwxyz'
+function GF.enc(n)
+  n=math.floor(tonumber(n) or 0)
+  if n<=0 then return '0' end
+  local out=''
+  while n>0 do
+    local d=n%36
+    out=B36:sub(d+1,d+1)..out
+    n=(n-d)/36
   end
-  if chunk then recipeQueue[#recipeQueue+1]=chunk end
+  return out
 end
--- Format: D|who|prof|name~i12345 (or e7418 for enchants)~itemID:count,itemID:count
--- One recipe's details: name~i12345 (or e7418 for enchants)~itemID:count,itemID:count
-function GF.detailEntry(prof,name,token)
-  local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][name]
-  if not info then return nil end
-  local parts={}
-  for _,r in ipairs(info.reagents or {}) do
-    if r.id then parts[#parts+1]=r.id..':'..(r.n or 1) end
-  end
-  return (token or clean(name))..'~'..(info.link or '')..'~'..table.concat(parts,',')..(info.gray and ('~'..info.gray) or '')
+function GF.dec(s)
+  if type(s)~='string' or s=='' or #s>9 or s:find('[^0-9a-z]') then return nil end
+  return tonumber(s,36)
 end
--- Recipe lists go out in one of two formats. 1.3.0 and later send recipe IDs (the recipe's spell, or its name
--- when it has none here): F count, J IDs packed, K end, P details. Every client names them in its own language.
--- 1.2.x and older only read names: B count, L names, E end, M details, N IDs. The names format is still sent
--- when one of them asks (G) or is online when the list changes.
--- A recipe's ID as sent: its spell ID, or its name when its spell isn't named like it here.
-function GF.recipeToken(prof,name)
-  local id=GF.recipeSpellID(prof,name)
-  return id and tostring(id) or clean(name)
+function GF.encTok(tok)
+  local item=tok:match('^i(%d+)$')
+  if item then return '@'..GF.enc(item) end
+  return GF.enc(tok)
 end
--- Your list as sorted IDs, and which name each one stands for.
-function GF.myTokens(prof,names)
-  local tokens,byToken={},{}
-  for _,name in ipairs(type(names)=='table' and names or {}) do
-    local t=GF.recipeToken(prof,name)
-    if not byToken[t] then byToken[t]=name; tokens[#tokens+1]=t end
-  end
-  table.sort(tokens)
-  return tokens,byToken
+function GF.decTok(w)
+  if type(w)~='string' then return nil end
+  local item=w:sub(1,1)=='@'
+  local n=GF.dec(item and w:sub(2) or w)
+  if not n or n<=0 then return nil end
+  return (item and 'i' or '')..tostring(n)
 end
--- An ID as named here: a spell's name in this client's language, or the name itself.
-function GF.tokenName(token)
-  local id=token:match('^%d+$') and tonumber(token)
-  if not id then return token end
-  local n=GF.spellName(id)
-  if type(n)=='string' and not isSecret(n) and n~='' then return clean(n) end
-  return 'Recipe '..id
+function GF.encProf(prof) local id=GF.SKILL_ID[prof]; return id and GF.enc(id) end
+function GF.decProf(w) local id=GF.dec(w); return id and GF.SKILL_LINES[id] end
+-- A recipe's ID from what a profession window or trainer gives: its spell, else the enchant or item it makes.
+function GF.recipeToken(spell,link)
+  spell=tonumber(spell)
+  if spell and spell>0 then return tostring(spell) end
+  local kind,id=(type(link)=='string' and link or ''):match('^([ie])(%d+)$')
+  if kind=='e' then return id end
+  if kind=='i' then return link end
 end
-GF.idPeers={} -- nameId -> true for guildmates on 1.3.0 or later (they read and send recipe IDs)
--- A guildmate on 1.2.x or older is online with GuildForge (they need lists by name).
-function GF.oldPeersOnline()
-  local me=nameId(key())
-  for id in pairs(activeSeen) do
-    if id~=me and not GF.idPeers[id] and (guildOnline[id] or next(guildOnline)==nil) then return true end
+-- What a recipe ID makes when nothing else says: the item it names, or the enchant of its spell.
+function GF.tokenLink(tok) return tok:match('^i%d+$') and tok or ('e'..tok) end
+-- A recipe ID's name in this client's language: its spell's name, or the name of the item it makes. Item names
+-- load in the background, so there may be none yet (GET_ITEM_INFO_RECEIVED redraws the window when they come).
+GF.nameCache={}
+function GF.lookupName(tok)
+  if type(tok)~='string' then return nil end
+  if GF.nameCache[tok] then return GF.nameCache[tok] end
+  local item=tok:match('^i(%d+)$')
+  local name
+  if item then
+    if GetItemInfo then name=GetItemInfo(tonumber(item)) end
+  elseif tok:match('^%d+$') then
+    name=GF.spellName(tonumber(tok))
   end
-  return false
-end
-queueRecipes=function(prof,force,format)
-  local mine=db and db[key()]
-  local entries=mine and mine.recipes and mine.recipes[prof]
-  if not entries then return end
-  if not format then
-    queueRecipes(prof,force,'ids')
-    if GF.oldPeersOnline() then queueRecipes(prof,force,'names') end
-    return
+  if type(name)~='string' or isSecret(name) or name=='' then
+    if item then GF.namesPending=true end
+    return nil
   end
-  local ids=format=='ids'
-  local sentKey=prof..'|'..format
-  -- Several guildmates may pull the same list at once; one broadcast serves them all.
-  if not force and fullQueuedAt[sentKey] and now()-fullQueuedAt[sentKey]<30 then return end
-  -- A pull that crossed a broadcast (sent while the list was still on its way) is already answered: skip it
-  -- while the list is still queued, or within 20 seconds of its end going out.
-  local head=(ids and 'F|' or 'B|')..key()..'|'..prof..'|'
-  if not force then
-    if GF.fullSentAt and GF.fullSentAt[sentKey] and now()-GF.fullSentAt[sentKey]<20 then return end
-    for _,queued in ipairs(recipeQueue) do if queued:sub(1,#head)==head then return end end
-  end
-  fullQueuedAt[sentKey]=now()
-  local who=key()
-  if ids then
-    local tokens,byToken=GF.myTokens(prof,entries)
-    local details={}
-    for _,t in ipairs(tokens) do details[#details+1]=GF.detailEntry(prof,byToken[t],t) end
-    recipeQueue[#recipeQueue+1]=head..#tokens
-    GF.queuePacked('J|'..who..'|'..prof..'|',tokens,'~')
-    recipeQueue[#recipeQueue+1]='K|'..who..'|'..prof
-    GF.queuePacked('P|'..who..'|'..prof..'|',details,'^')
-    return
-  end
-  -- B|count, then names packed several per message (L), then E, then packed details (M).
-  local names,details={},{}
-  for _,name in ipairs(entries) do
-    names[#names+1]=clean(name)
-    details[#details+1]=GF.detailEntry(prof,name)
-  end
-  recipeQueue[#recipeQueue+1]='B|'..who..'|'..prof..'|'..#entries
-  GF.queuePacked('L|'..who..'|'..prof..'|',names,'~')
-  recipeQueue[#recipeQueue+1]='E|'..who..'|'..prof
-  GF.queuePacked('M|'..who..'|'..prof..'|',details,'^')
-  -- N|who|prof|<list hash>~index:spellID,...: lets guildmates on another language show these recipes in theirs.
-  -- Only IDs whose spell is named exactly like the recipe here are sent, so the receiver's name is the same recipe.
-  local ids={}
-  for index,name in ipairs(entries) do
-    local id=GF.recipeSpellID(prof,name)
-    if id then ids[#ids+1]=index..':'..id end
-  end
-  if #ids>0 then GF.queuePacked('N|'..who..'|'..prof..'|'..listHash(entries)..'~',ids,',') end
-end
--- Your list changed. Guildmates on 1.3.0+ get just the difference when it fits in one message (U, then the new
--- recipes' details); anyone who missed it or doesn't match pulls the whole list. 1.2.x guildmates online get
--- the whole list by name, as before.
-function GF.shareChange(prof,oldNames,newNames)
-  local oldTokens=GF.myTokens(prof,oldNames)
-  local newTokens,byToken=GF.myTokens(prof,newNames)
-  local sent=false
-  if type(oldNames)=='table' and #oldNames>0 then
-    local was,is={},{}
-    for _,t in ipairs(oldTokens) do was[t]=true end
-    for _,t in ipairs(newTokens) do is[t]=true end
-    local changes,added={},{}
-    for _,t in ipairs(newTokens) do if not was[t] then changes[#changes+1]='+'..t; added[#added+1]=t end end
-    for _,t in ipairs(oldTokens) do if not is[t] then changes[#changes+1]='-'..t end end
-    local msg='U|'..key()..'|'..prof..'|'..listHash(oldTokens)..'~'..listHash(newTokens)..'~'..table.concat(changes,'^')
-    if #changes>0 and #msg<=250 then
-      recipeQueue[#recipeQueue+1]=msg
-      local details={}
-      for _,t in ipairs(added) do details[#details+1]=GF.detailEntry(prof,byToken[t],t) end
-      GF.queuePacked('P|'..key()..'|'..prof..'|',details,'^')
-      sent=true
-    end
-  end
-  if not sent then queueRecipes(prof,true,'ids') end
-  if GF.oldPeersOnline() then queueRecipes(prof,true,'names') end
-end
--- The recipe's spell ID when its spell has the recipe's name on this client.
-function GF.recipeSpellID(prof,name)
-  local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][name]
-  local id=type(info)=='table' and tonumber(info.spell)
-  local spell=id and GF.spellName(id)
-  if type(spell)=='string' and not isSecret(spell) and clean(spell)==name then return id end
-end
--- A guildmate's recipe name in your language, when they shared its spell ID (see N above).
-function GF.localRecipeName(record,prof,name)
-  local id=record and record.recipeIds and record.recipeIds[prof] and record.recipeIds[prof][name]
-  local spell=id and GF.spellName(id)
-  if type(spell)=='string' and not isSecret(spell) and spell~='' then return clean(spell) end
+  GF.nameCache[tok]=name
   return name
 end
--- A guildmate's list as shown here: the names they sent (recipeRaw, kept for sync hashes), translated.
-function GF.translateRecipes(record,prof)
-  local list,seen={},{}
-  for _,name in ipairs(record.recipeRaw and record.recipeRaw[prof] or {}) do
-    local shown=GF.localRecipeName(record,prof,name)
-    if shown~=name then
-      -- Details already received under their name move to yours, unless you scanned this recipe yourself.
-      local infos=recipeInfo[prof]
-      local info=infos and infos[name]
-      if type(info)=='table' and info.remote then
-        if not infos[shown] or infos[shown].remote then infos[shown]=info end
-        infos[name]=nil
+function GF.recipeName(prof,tok)
+  local name=GF.lookupName(tok)
+  if name then return name end
+  local item=type(tok)=='string' and tok:match('^i(%d+)$')
+  return item and ('Item '..item) or ('Recipe '..tostring(tok))
+end
+-- Whether we hold a recipe's reagents: from your own scan, a guildmate's answer, or Forever's profession window.
+-- A trainer recipe alone doesn't count: Classic trainers don't list reagents by item.
+function GF.hasDetails(info)
+  if type(info)~='table' then return false end
+  return (info.got or not info.remote or (type(info.reagents)=='table' and #info.reagents>0)) and true or false
+end
+
+-- Recipe data goes out on RECIPE_PREFIX:
+--   L|who|prof|count|id,id,...       a recipe list, continued by M|who|prof|id,id,... until count IDs arrived
+--   U|who|prof|old~new~+id,-id       a change to a list: applied by guildmates holding the old one (same hash),
+--                                    pulled whole by everyone else
+--   H|asker|prof|owner               pull owner's list
+--   N|asker|prof|owner~id,id         ask owner for the reagents of recipes the asker has none for
+--   D|owner|prof|id~link~reagents~gray^...  the answer, heard by everyone, so each recipe is asked for once
+--   W|who|prof|id~req^...            recipes seen at trainers, for Not known in guild
+--   C|who|stamp|id~prof~seconds^...  cooldowns, all of them; a new stamp starts a new set
+-- Everything else about a player rides in one check-in message on PREFIX (see GF.summaryPayload).
+-- Packs words into messages of at most 250 characters: first..word,word,... then more..word,word,...
+-- Nothing goes out for no words unless always is set (an empty cooldown set means something too).
+function GF.packList(first,more,words,sep,tail,always)
+  local header,chunk=first,nil
+  for _,w in ipairs(words) do
+    if chunk and #chunk+#sep+#w<=250 then chunk=chunk..sep..w
+    else
+      if chunk then recipeQueue[#recipeQueue+1]=chunk; header=more end
+      chunk=header..w
+    end
+  end
+  if not chunk then
+    if not always then return end
+    chunk=first
+  end
+  recipeQueue[#recipeQueue+1]=chunk
+  if tail then GF.listTail[chunk]=tail end
+end
+-- Your recipe list for a profession, whole.
+queueRecipes=function(prof,force)
+  local mine=db and db[key()]
+  local list=mine and mine.recipes and mine.recipes[prof]
+  local p=GF.encProf(prof)
+  if type(list)~='table' or #list==0 or not p then return end
+  local head,more='L|'..key()..'|'..p..'|','M|'..key()..'|'..p..'|'
+  if force then
+    -- A newer list replaces one still waiting to go out.
+    for i=#recipeQueue,1,-1 do
+      local q=recipeQueue[i]
+      if q:sub(1,#head)==head or q:sub(1,#more)==more then GF.listTail[q]=nil; table.remove(recipeQueue,i) end
+    end
+  else
+    -- Several guildmates may pull the same list at once: one broadcast serves them all, and a pull that crossed
+    -- one (sent while it was still on its way) is answered by it.
+    if fullQueuedAt[prof] and now()-fullQueuedAt[prof]<30 then return end
+    if GF.fullSentAt[prof] and now()-GF.fullSentAt[prof]<20 then return end
+    for _,q in ipairs(recipeQueue) do if q:sub(1,#head)==head then return end end
+  end
+  fullQueuedAt[prof]=now()
+  local words={}
+  for i,t in ipairs(list) do words[i]=GF.encTok(t) end
+  GF.packList(head..GF.enc(#list)..'|',more,words,',',prof)
+end
+-- Your list changed: send just the difference when it fits in one message, else the whole list.
+function GF.shareChange(prof,old,new)
+  local p=GF.encProf(prof)
+  if not p then return end
+  if type(old)=='table' and #old>0 then
+    local was,is={},{}
+    for _,t in ipairs(old) do was[t]=true end
+    for _,t in ipairs(new) do is[t]=true end
+    local changes={}
+    for _,t in ipairs(new) do if not was[t] then changes[#changes+1]='+'..GF.encTok(t) end end
+    for _,t in ipairs(old) do if not is[t] then changes[#changes+1]='-'..GF.encTok(t) end end
+    if #changes==0 then return end
+    local msg='U|'..key()..'|'..p..'|'..GF.enc(listHash(old))..'~'..GF.enc(listHash(new))..'~'..table.concat(changes,',')
+    if #msg<=250 then recipeQueue[#recipeQueue+1]=msg; return end
+  end
+  queueRecipes(prof,true)
+end
+function GF.shareAllRecipes(force)
+  local mine=db and db[key()]
+  for prof in pairs(mine and mine.recipes or {}) do if craftable[prof] then queueRecipes(prof,force) end end
+end
+-- A guildmate's list arrived whole (or a change applied): save it, then ask for reagents we don't have.
+function GF.storeTokens(who,prof,tokens)
+  table.sort(tokens)
+  local record=db[who] or {professions={},recipes={},cooldowns={},updated=now()}
+  record.recipes=record.recipes or {}
+  GF.recipeNews(who,prof,record.recipes[prof],tokens)
+  record.recipes[prof]=tokens
+  -- A pull for this list still waiting in our queue is answered now; sending it would start another broadcast.
+  local pull='H|'..key()..'|'..GF.encProf(prof)..'|'..who
+  for i=#recipeQueue,1,-1 do if recipeQueue[i]==pull then table.remove(recipeQueue,i) end end
+  db[who]=record
+  recipeReceived=recipeReceived+1
+  GF.needDetails(who,prof,tokens)
+  requestUpdate()
+end
+function GF.addTokens(pending,text)
+  for w in (text or ''):gmatch('[^,]+') do
+    local t=GF.decTok(w)
+    -- A dropped message can splice two broadcasts together; repeats make the list unreliable, so skip them.
+    if t and not pending.seen[t] and #pending.items<pending.expected then
+      pending.seen[t]=true
+      pending.items[#pending.items+1]=t
+    end
+  end
+end
+function GF.pullList(owner,prof)
+  recipeQueue[#recipeQueue+1]='H|'..key()..'|'..GF.encProf(prof)..'|'..owner
+end
+-- U: applied when we hold exactly their old list, else we pull it all.
+function GF.applyChange(who,prof,extra)
+  local old,new,changes=(extra or ''):match('^(%w+)~(%w+)~(.*)$')
+  old,new=GF.dec(old),GF.dec(new)
+  if not old or not new then return end
+  local record=db[who]
+  local list=record and record.recipes and record.recipes[prof]
+  local tokens
+  if type(list)=='table' and listHash(list)==old then
+    local set={}
+    for _,t in ipairs(list) do set[t]=true end
+    for sign,w in changes:gmatch('([%+%-])([^,]+)') do
+      local t=GF.decTok(w)
+      if t then set[t]=(sign=='+') or nil end
+    end
+    tokens={}
+    for t in pairs(set) do tokens[#tokens+1]=t end
+    table.sort(tokens)
+    if listHash(tokens)~=new then tokens=nil end
+  end
+  if tokens then GF.storeTokens(who,prof,tokens)
+  elseif not GF.recentlyAsked(who..'|'..prof,60) then GF.pullList(who,prof) end
+end
+
+-- Reagents on request. After a list arrives, recipes with no reagents here are asked for after a short random
+-- wait, from their owner. Everyone hears the question and the answer, so a recipe the guild is missing is asked
+-- for once and answered once, however many guildmates need it.
+GF.needs,GF.askedAt,GF.detailSentAt,GF.answers={},{},{},{}
+function GF.needDetails(owner,prof,tokens)
+  local infos=recipeInfo and recipeInfo[prof] or {}
+  local t=now()
+  local n=GF.needs[prof]
+  for _,tok in ipairs(tokens) do
+    local asked=GF.askedAt[prof..'|'..tok]
+    if not GF.hasDetails(infos[tok]) and not (asked and t-asked<60) and not (n and n.tokens[tok]) then
+      if not n then n={tokens={},due=t+1+math.random(0,2)}; GF.needs[prof]=n end
+      n.tokens[tok]=owner
+    end
+  end
+end
+function GF.flushNeeds()
+  local t=now()
+  -- Questions that came in parts (or from two guildmates) within a second get one packed answer.
+  for prof,a in pairs(GF.answers) do
+    if t>=a.due then
+      GF.answers[prof]=nil
+      local toks={}
+      for tok in pairs(a.tokens) do toks[#toks+1]=tok end
+      table.sort(toks)
+      GF.sendDetails(prof,toks)
+    end
+  end
+  for prof,n in pairs(GF.needs) do
+    if t>=n.due then
+      GF.needs[prof]=nil
+      local byOwner,infos={},recipeInfo and recipeInfo[prof] or {}
+      for tok,owner in pairs(n.tokens) do
+        if not GF.hasDetails(infos[tok]) then
+          GF.askedAt[prof..'|'..tok]=t
+          byOwner[owner]=byOwner[owner] or {}
+          table.insert(byOwner[owner],GF.encTok(tok))
+        end
+      end
+      for owner,words in pairs(byOwner) do
+        table.sort(words)
+        local head='N|'..key()..'|'..GF.encProf(prof)..'|'..owner..'~'
+        GF.packList(head,head,words,',')
       end
     end
-    if not seen[shown] then seen[shown]=true; list[#list+1]=shown end
   end
-  table.sort(list)
-  return list
 end
-function GF.shareAllRecipes()
-  local mine=db and db[key()]
-  if not mine or not mine.recipes then return end
-  for prof in pairs(mine.recipes) do if craftable[prof] then queueRecipes(prof) end end
+-- Someone asked for reagents: the answer reaches us too, so don't ask for those ourselves. The owner answers.
+function GF.heardNeed(prof,extra)
+  local owner,list=(extra or ''):match('^(.-)~(.*)$')
+  if not owner then return end
+  local toks,t,n={},now(),GF.needs[prof]
+  for w in list:gmatch('[^,]+') do
+    local tok=GF.decTok(w)
+    if tok then
+      toks[#toks+1]=tok
+      GF.askedAt[prof..'|'..tok]=t
+      if n then n.tokens[tok]=nil end
+    end
+  end
+  if owner==key() then
+    local a=GF.answers[prof]
+    if not a then a={tokens={},due=t+1}; GF.answers[prof]=a end
+    for _,tok in ipairs(toks) do a.tokens[tok]=true end
+  end
 end
--- Recipes catalogued from trainers (or unlearned on Forever) that this client knows about.
+function GF.sendDetails(prof,toks)
+  local entries={}
+  for _,tok in ipairs(toks) do
+    local k=prof..'|'..tok
+    -- Two guildmates may ask at once: one answer serves both.
+    if not (GF.detailSentAt[k] and now()-GF.detailSentAt[k]<30) then
+      local e=GF.detailEntry(prof,tok)
+      if e then GF.detailSentAt[k]=now(); entries[#entries+1]=e end
+    end
+  end
+  local head='D|'..key()..'|'..GF.encProf(prof)..'|'
+  GF.packList(head,head,entries,'^')
+end
+-- One recipe's reagents as sent: id~link~itemID:count,...~gray. The link is "=" when the ID already says what it
+-- makes (its own enchant, or the item it's named by), "@item" or "!spell" otherwise, or empty when unknown.
+function GF.detailEntry(prof,tok)
+  local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][tok]
+  if not GF.hasDetails(info) then return nil end
+  local link=''
+  local kind,id=(info.link or ''):match('^([ie])(%d+)$')
+  if info.link and info.link==GF.tokenLink(tok) then link='='
+  elseif kind=='i' then link='@'..GF.enc(id)
+  elseif kind=='e' then link='!'..GF.enc(id) end
+  local parts={}
+  for _,r in ipairs(info.reagents or {}) do
+    if r.id then parts[#parts+1]=GF.enc(r.id)..':'..GF.enc(r.n or 1) end
+  end
+  return GF.encTok(tok)..'~'..link..'~'..table.concat(parts,',')..(info.gray and ('~'..GF.enc(info.gray)) or '')
+end
+function GF.decLink(w,tok)
+  if w=='=' then return GF.tokenLink(tok) end
+  local n=GF.dec(w:sub(2))
+  if not n then return nil end
+  local mark=w:sub(1,1)
+  if mark=='@' then return 'i'..tostring(n) elseif mark=='!' then return 'e'..tostring(n) end
+end
+function GF.applyDetail(prof,entry)
+  local w,linkW,reagentText,gray=entry:match('^([^~]+)~([^~]*)~([^~]*)~?(%w*)$')
+  local tok=w and GF.decTok(w)
+  if not tok then return end
+  recipeInfo[prof]=recipeInfo[prof] or {}
+  local old=recipeInfo[prof][tok]
+  -- Your own scan is just as current and carries the icon: keep it.
+  if old and not old.remote then return end
+  local reagents={}
+  for id,n in reagentText:gmatch('(%w+):(%w+)') do
+    id,n=GF.dec(id),GF.dec(n)
+    if id and n and #reagents<12 then reagents[#reagents+1]={id=id,n=n} end
+  end
+  recipeInfo[prof][tok]={link=GF.decLink(linkW,tok),reagents=reagents,remote=true,got=true,gray=GF.dec(gray),
+    req=old and old.req,source=old and old.source,icon=old and old.icon}
+  local n=GF.needs[prof]
+  if n then n.tokens[tok]=nil end
+  requestUpdate()
+end
+
+-- Recipes seen at trainers, shared for Not known in guild. Unlearned recipes from your own profession window
+-- (Forever) only show for you.
 function GF.catalogList(prof)
   local list={}
-  for name,info in pairs(recipeInfo and recipeInfo[prof] or {}) do
-    -- Shared: recipes seen at trainers. Unlearned recipes from your own profession window only show for you.
-    if type(info)=='table' and info.source and info.source~='Not learned' and not GF.isRankUpgrade(name,prof) then list[#list+1]=name end
+  for tok,info in pairs(recipeInfo and recipeInfo[prof] or {}) do
+    if type(info)=='table' and info.source=='Trainer' then list[#list+1]=tok end
   end
   table.sort(list)
   return list
@@ -827,14 +915,119 @@ function GF.queueCatalog(prof)
   if catalogQueuedAt[prof] and now()-catalogQueuedAt[prof]<30 then return end
   catalogQueuedAt[prof]=now()
   local entries={}
-  for _,name in ipairs(GF.catalogList(prof)) do
-    local info=recipeInfo[prof][name]
-    entries[#entries+1]=clean(name)..'~'..(info.req or '')..'~'..(info.link or '')
+  for _,tok in ipairs(GF.catalogList(prof)) do
+    local req=recipeInfo[prof][tok].req
+    entries[#entries+1]=GF.encTok(tok)..(req and ('~'..GF.enc(req)) or '')
   end
-  GF.queuePacked('W|'..key()..'|'..prof..'|',entries,'^')
+  local head='W|'..key()..'|'..GF.encProf(prof)..'|'
+  GF.packList(head,head,entries,'^')
 end
--- Roll call: one S message per player fingerprints their professions, recipe lists, cooldowns and catalog.
--- S|who|version;p<professions>;c<cooldown stamp>;K<catalog>;<profIndex>:<count>:<hash>;...
+function GF.applyCatalog(prof,entry)
+  local w,req=entry:match('^([^~]+)~?(%w*)$')
+  local tok=w and GF.decTok(w)
+  if not tok then return end
+  recipeInfo[prof]=recipeInfo[prof] or {}
+  local info=recipeInfo[prof][tok]
+  if not info then
+    recipeInfo[prof][tok]={link=GF.tokenLink(tok),reagents={},remote=true,source='Trainer',req=GF.dec(req)}
+    requestUpdate()
+  elseif info.source~='Trainer' then
+    -- A recipe we know of some other way is sold at a trainer too; marking it keeps every catalog the same.
+    info.source='Trainer'; info.req=info.req or GF.dec(req)
+    requestUpdate()
+  end
+end
+
+-- Profession cooldowns (Mooncloth, transmutes, Salt Shaker, and anything the trade window reports).
+local COOLDOWN_SPELLS={[18560]='Tailoring',[17187]='Alchemy',[11479]='Alchemy',[11480]='Alchemy',
+  [17559]='Alchemy',[17560]='Alchemy',[17561]='Alchemy',[17562]='Alchemy',[17563]='Alchemy',[17564]='Alchemy',[17565]='Alchemy',[17566]='Alchemy'}
+local COOLDOWN_ITEMS={[15846]='Leatherworking'}
+GF.TRANSMUTE_SPELL=17187
+-- A cooldown's ID: its recipe's ("18560" for Mooncloth, "i15846" for the Salt Shaker), or "t" for Classic's
+-- transmutes, which share one timer.
+function GF.cooldownKey(prof,tok)
+  local id=tonumber(tok)
+  if id and COOLDOWN_SPELLS[id]=='Alchemy' then return 't' end
+  return tok
+end
+-- "Transmute" in this client's language: what comes before the colon in "Transmute: Arcanite".
+function GF.transmuteWord()
+  local n=GF.spellName(GF.TRANSMUTE_SPELL)
+  return type(n)=='string' and not isSecret(n) and n:match('^(.-)%s*:') or 'Transmute'
+end
+function GF.cooldownLabel(k)
+  if k=='t' then return GF.transmuteWord() end
+  return GF.recipeName(nil,k)
+end
+function GF.remainingFrom(start,duration)
+  if isSecret(start) or isSecret(duration) then return nil end
+  start,duration=tonumber(start),tonumber(duration)
+  if not start or not duration or start==0 or duration<=1.5 then return 0 end
+  return math.max(0,start+duration-GetTime())
+end
+-- Returns true when the stored ready time moved by more than a minute.
+local function setMyCooldown(k,prof,remaining)
+  local mine=db and db[key()]
+  if not mine or not k or remaining==nil then return false end
+  mine.cooldowns=mine.cooldowns or {}
+  local readyAt=remaining>0 and (now()+math.floor(remaining)) or 0
+  local old=mine.cooldowns[k]
+  mine.cooldowns[k]={prof=prof,readyAt=readyAt,updated=now()}
+  local changed=not old or math.abs((old.readyAt or 0)-readyAt)>60
+  -- Check-ins carry this stamp so guildmates only ask for cooldowns after a change.
+  if changed then mine.cdStamp=now(); requestUpdate() end
+  return changed
+end
+local function checkCooldowns()
+  if not db then return false end
+  local changed=false
+  for id,prof in pairs(COOLDOWN_SPELLS) do
+    if GF.knowsSpell(id) and setMyCooldown(GF.cooldownKey(prof,tostring(id)),prof,GF.remainingFrom(GF.spellCooldown(id))) then changed=true end
+  end
+  for id,prof in pairs(COOLDOWN_ITEMS) do
+    if (GetItemCount and GetItemCount(id) or 0)>0 then
+      if setMyCooldown('i'..id,prof,GF.remainingFrom(GF.itemCooldown(id))) then changed=true end
+    end
+  end
+  return changed
+end
+-- All of your cooldowns at once ("*" stands for the transmute timer).
+local function queueCooldowns()
+  local mine=db and db[key()]
+  if not mine then return end
+  local entries={}
+  for k,cd in pairs(mine.cooldowns or {}) do
+    local p=type(cd)=='table' and craftable[cd.prof] and GF.encProf(cd.prof)
+    if p then
+      entries[#entries+1]=(k=='t' and '*' or GF.encTok(k))..'~'..p..'~'..GF.enc(math.max(0,math.floor((cd.readyAt or 0)-now())))
+    end
+  end
+  table.sort(entries)
+  local head='C|'..key()..'|'..GF.enc(mine.cdStamp or 0)..'|'
+  GF.packList(head,head,entries,'^',nil,true)
+end
+function GF.receiveCooldowns(who,rest)
+  local stampW,list=(rest or ''):match('^(%w+)|?(.*)$')
+  local stamp=GF.dec(stampW)
+  if not stamp then return end
+  local record=db[who] or {professions={},recipes={}}
+  if record.cdSet~=stamp or type(record.cooldowns)~='table' then record.cooldowns={}; record.cdSet=stamp end
+  for entry in list:gmatch('[^%^]+') do
+    local w,p,left=entry:match('^([^~]+)~(%w+)~(%w+)$')
+    local k=w=='*' and 't' or GF.decTok(w)
+    local prof=p and GF.decProf(p)
+    left=GF.dec(left)
+    if k and craftable[prof] and left then
+      record.cooldowns[k]={prof=prof,readyAt=left>0 and (now()+left) or 0,updated=now()}
+    end
+  end
+  db[who]=record
+  requestUpdate()
+end
+
+-- Check-in: one message per player with their version, professions, and fingerprints of everything else, so
+-- guildmates only ask for what changed.
+-- S|who|version;p<skill>:<rank>:<max>,...;c<cooldown stamp>;q<requests hash>;k<trainer list hash>;r<skill>:<count>:<hash>...
 function GF.professionHash(list)
   local parts={}
   for _,p in ipairs(type(list)=='table' and list or {}) do
@@ -846,22 +1039,26 @@ end
 function GF.catalogHash()
   local all={}
   for prof in pairs(craftable) do
-    for _,name in ipairs(GF.catalogList(prof)) do all[#all+1]=prof..'|'..name end
+    for _,tok in ipairs(GF.catalogList(prof)) do all[#all+1]=prof..'|'..tok end
   end
   table.sort(all)
   return #all>0 and listHash(all) or 0
 end
--- One-message summary of our own data: version, hashes, and index:count:hash per scanned recipe list.
 function GF.summaryPayload()
   local mine=db and db[key()]
   if not mine then return nil end
-  local parts={VERSION,'p'..GF.professionHash(mine.professions),'c'..(mine.cdStamp or 0),'K'..GF.catalogHash(),'q'..GF.requestHash(key()),'i1'}
-  for index,prof in ipairs(professions) do
+  local profs={}
+  for _,p in ipairs(mine.professions or {}) do
+    local id=GF.encProf(p.name)
+    if id then profs[#profs+1]=id..':'..GF.enc(p.rank)..':'..GF.enc(p.max) end
+  end
+  local parts={VERSION,'p'..table.concat(profs,','),'c'..GF.enc(mine.cdStamp or 0),'q'..GF.enc(GF.requestHash(key()))}
+  local catalog=GF.catalogHash()
+  if catalog>0 then parts[#parts+1]='k'..GF.enc(catalog) end
+  for _,prof in ipairs(professions) do
     local list=mine.recipes and mine.recipes[prof]
     if craftable[prof] and type(list)=='table' and #list>0 then
-      local tokens=GF.myTokens(prof,list)
-      parts[#parts+1]=index..':'..#list..':'..listHash(list)
-      parts[#parts+1]='r'..index..':'..#tokens..':'..listHash(tokens)
+      parts[#parts+1]='r'..GF.encProf(prof)..':'..GF.enc(#list)..':'..GF.enc(listHash(list))
     end
   end
   return 'S|'..key()..'|'..table.concat(parts,';')
@@ -899,348 +1096,157 @@ function GF.noteVersion(who,version)
   end
   requestUpdate()
 end
--- Compare a guildmate's summary with what we saved and request only what differs.
+-- A guildmate checked in: take their professions, and ask only for what differs from what we saved.
 handleSummary=function(who,extra)
-  local version,rest=(extra or ''):match('^([^;]*);?(.*)$')
+  local parts={}
+  for part in (extra or ''):gmatch('[^;]+') do parts[#parts+1]=part end
+  local version=parts[1]
   if not version then return end
   GF.noteVersion(who,version)
   local record=db[who]
-  local wants=''
-  local listed,lists={},{}
-  for token in rest:gmatch('[^;]+') do
-    local kind,value=token:sub(1,1),token:sub(2)
-    if kind=='i' then GF.idPeers[nameId(who)]=true
+  local profs,lists,wants,sawProfs={},{},'',false
+  for i=2,#parts do
+    local kind,value=parts[i]:sub(1,1),parts[i]:sub(2)
+    if kind=='p' then
+      sawProfs=true
+      for entry in value:gmatch('[^,]+') do
+        local id,rank,maximum=entry:match('^(%w+):(%w+):(%w+)$')
+        local prof=id and GF.decProf(id)
+        rank,maximum=GF.dec(rank),GF.dec(maximum)
+        if prof and rank and maximum and #profs<16 then profs[#profs+1]={name=prof,rank=rank,max=maximum} end
+      end
     elseif kind=='r' then
-      local index,count,hash=value:match('^(%d+):(%d+):(%d+)$')
-      local prof=index and professions[tonumber(index)]
-      if prof and craftable[prof] then lists[prof]={count=tonumber(count),hash=tonumber(hash),ids=true} end
-    elseif kind=='p' then
-      if not record or GF.professionHash(record.professions)~=tonumber(value) then wants=wants..'p' end
+      local id,count,hash=value:match('^(%w+):(%w+):(%w+)$')
+      local prof=id and GF.decProf(id)
+      count,hash=GF.dec(count),GF.dec(hash)
+      if craftable[prof] and count and hash then lists[prof]={count=count,hash=hash} end
     elseif kind=='c' then
-      local stamp=tonumber(value)
+      local stamp=GF.dec(value)
       if stamp and stamp>0 and cdStampSeen[who]~=stamp then cdStampSeen[who]=stamp; wants=wants..'c' end
-    elseif kind=='K' then
-      local hash=tonumber(value)
-      -- Catalogs merge as a union: pull theirs when it differs; they pull ours from our own summary.
-      -- At most every 10 minutes per guildmate, in case the two lists never quite match.
-      if hash and hash>0 and hash~=GF.catalogHash() and not GF.recentlyAsked('K|'..who,600) then wants=wants..'K' end
+    elseif kind=='k' then
+      -- Trainer lists merge as a union: pull theirs when it differs; they pull ours from our own check-in.
+      -- At most every 10 minutes per guildmate, in case the two never quite match.
+      local hash=GF.dec(value)
+      if hash and hash>0 and hash~=GF.catalogHash() and not GF.recentlyAsked('k|'..who,600) then wants=wants..'k' end
     elseif kind=='q' then
       -- Their open requests: none left means drop ours; otherwise ask for the list when it differs.
-      local hash=tonumber(value)
+      local hash=GF.dec(value)
       local board=GF.requestBoard()
       if hash==0 then if board and board[who] then board[who]=nil; requestUpdate() end
       elseif hash and hash~=GF.requestHash(who) then wants=wants..'q' end
-    else
-      local index,count,hash=token:match('^(%d+):(%d+):(%d+)$')
-      local prof=index and professions[tonumber(index)]
-      if prof and craftable[prof] and not (lists[prof] and lists[prof].ids) then
-        lists[prof]={count=tonumber(count),hash=tonumber(hash)}
-      end
     end
   end
+  if sawProfs then
+    table.sort(profs,function(a,b) return a.name<b.name end)
+    if not record or GF.professionHash(record.professions)~=GF.professionHash(profs) then
+      record=record or {recipes={},cooldowns={}}
+      GF.skillNews(who,record.professions,profs)
+      record.professions=profs
+      db[who]=record
+      received=received+1
+      requestUpdate()
+    end
+  end
+  if record then record.updated=now() end
   for prof,l in pairs(lists) do
-    listed[prof]=true
-    -- Compare with the list as they sent it (IDs, or names before 1.3.0), not as named here.
-    local known=record and ((record.recipeRaw and record.recipeRaw[prof]) or (record.recipes and record.recipes[prof]))
+    local known=record and record.recipes and record.recipes[prof]
     local current=type(known)=='table' and #known==l.count and listHash(known)==l.hash
-    -- While their list is arriving the summary may be newer than what we have; that broadcast answers it.
-    local arriving=recipePending[who..'|'..prof]~=nil
-    if not current and not arriving and not GF.recentlyAsked(who..'|'..prof,60) then
-      recipeQueue[#recipeQueue+1]=(l.ids and 'H|' or 'G|')..key()..'|'..prof..'|'..who
+    -- While their list is arriving the check-in may be newer than what we have; that broadcast answers it.
+    local pending=recipePending[who..'|'..prof]
+    local arriving=pending and now()-pending.at<30
+    if current then
+      -- Reagents that never arrived (the owner went offline, a message was lost) are asked for again.
+      if not GF.recentlyAsked('N|'..who..'|'..prof,300) then GF.needDetails(who,prof,known) end
+    elseif not arriving and not GF.recentlyAsked(who..'|'..prof,60) then
+      GF.pullList(who,prof)
     end
   end
-  -- A summary lists every recipe list they have, so one it leaves out is gone (dropped, or a misnamed copy).
-  if record and who~=key() then
-    for prof in pairs(record.recipes or {}) do
-      if craftable[prof] and not listed[prof] then
-        record.recipes[prof]=nil
-        for _,field in ipairs({'recipeUpdated','recipeRaw','recipeIds'}) do if record[field] then record[field][prof]=nil end end
-        requestUpdate()
-      end
+  -- A check-in names every recipe list they have, so one it leaves out is gone.
+  if record and record.recipes then
+    for prof in pairs(record.recipes) do
+      if not lists[prof] then record.recipes[prof]=nil; requestUpdate() end
     end
   end
   if wants~='' and not GF.recentlyAsked('A|'..who..'|'..wants,60) then
     addonSend('A|'..key()..'|'..who..'~'..wants)
   end
 end
-
--- Profession cooldowns (Mooncloth, transmutes, Salt Shaker, and anything the trade window reports).
-local COOLDOWN_SPELLS={[18560]='Tailoring',[17187]='Alchemy',[11479]='Alchemy',[11480]='Alchemy',
-  [17559]='Alchemy',[17560]='Alchemy',[17561]='Alchemy',[17562]='Alchemy',[17563]='Alchemy',[17564]='Alchemy',[17565]='Alchemy',[17566]='Alchemy'}
-local COOLDOWN_ITEMS={[15846]='Leatherworking'}
--- Cooldowns are shared under fixed English keys and shown in each reader's language. Classic transmutes share
--- one timer, so they're tracked as a single "Transmute" entry.
-GF.COOLDOWN_KEYS={[18560]='Mooncloth'}
-GF.TRANSMUTE_SPELL=17187
-function GF.cooldownKey(id,prof) return prof=='Alchemy' and 'Transmute' or GF.COOLDOWN_KEYS[id] or GF.spellName(id) end
--- "Transmute" in this client's language: what comes before the colon in "Transmute: Arcanite".
-function GF.transmuteWord()
-  local n=GF.spellName(GF.TRANSMUTE_SPELL)
-  return type(n)=='string' and not isSecret(n) and n:match('^(.-)%s*:') or 'Transmute'
-end
-function GF.cooldownName(name)
-  if type(name)~='string' or isSecret(name) then return name end
-  if name:find('^Transmute') or name:find('^'..GF.transmuteWord():gsub('%p','%%%0')..'%s*:') then return 'Transmute' end
-  -- A cooldown's name in this client's language (from the trade window) maps back to its key.
-  for id,prof in pairs(COOLDOWN_SPELLS) do
-    if GF.spellName(id)==name then return GF.cooldownKey(id,prof) end
-  end
-  if GetItemInfo and name==GetItemInfo(15846) then return 'Salt Shaker' end
-  return name
-end
-function GF.cooldownLabel(name)
-  if name=='Transmute' then return GF.transmuteWord() end
-  if name=='Salt Shaker' then return (GetItemInfo and GetItemInfo(15846)) or name end
-  for id,key_ in pairs(GF.COOLDOWN_KEYS) do if key_==name then return GF.spellName(id) or name end end
-  return name
-end
-function GF.remainingFrom(start,duration)
-  if isSecret(start) or isSecret(duration) then return nil end
-  start,duration=tonumber(start),tonumber(duration)
-  if not start or not duration or start==0 or duration<=1.5 then return 0 end
-  return math.max(0,start+duration-GetTime())
-end
--- Returns true when the stored ready time moved by more than a minute.
-local function setMyCooldown(name,prof,remaining)
-  local mine=db and db[key()]
-  if not mine or not name or remaining==nil then return false end
-  mine.cooldowns=mine.cooldowns or {}
-  local readyAt=remaining>0 and (now()+math.floor(remaining)) or 0
-  local old=mine.cooldowns[name]
-  mine.cooldowns[name]={prof=prof,readyAt=readyAt,updated=now()}
-  local changed=not old or math.abs((old.readyAt or 0)-readyAt)>60
-  -- Summaries carry this stamp so guildmates only pull cooldowns after a change.
-  if changed then mine.cdStamp=now() end
-  return changed
-end
-local function checkCooldowns()
-  if not db then return false end
-  local changed=false
-  -- Cooldowns saved under their name in your language before 1.2.2 move to their shared key.
-  local mine=db[key()]
-  for name,cd in pairs(mine and mine.cooldowns or {}) do
-    local k=GF.cooldownName(name)
-    if k~=name then
-      mine.cooldowns[name]=nil
-      if not mine.cooldowns[k] then mine.cooldowns[k]=cd end
-      mine.cdStamp=now(); changed=true
-    end
-  end
-  for id,prof in pairs(COOLDOWN_SPELLS) do
-    if GF.knowsSpell(id) and setMyCooldown(GF.cooldownKey(id,prof),prof,GF.remainingFrom(GF.spellCooldown(id))) then changed=true end
-  end
-  for id,prof in pairs(COOLDOWN_ITEMS) do
-    if (GetItemCount and GetItemCount(id) or 0)>0 then
-      if setMyCooldown('Salt Shaker',prof,GF.remainingFrom(GF.itemCooldown(id))) then changed=true end
-    end
-  end
-  return changed
-end
-local function queueCooldowns()
-  local mine=db and db[key()]
-  for name,cd in pairs(mine and mine.cooldowns or {}) do
-    if type(cd)=='table' and craftable[cd.prof] then
-      local remaining=math.max(0,math.floor((cd.readyAt or 0)-now()))
-      recipeQueue[#recipeQueue+1]='C|'..key()..'|'..cd.prof..'|'..clean(name)..'~'..remaining
-    end
-  end
-end
 local cooldownsAskedAt=0
--- A guildmate asked us for professions (p), cooldowns (c) or our trainer catalog (K).
+-- A guildmate asked us for cooldowns (c), our trainer list (k) or our requests (q).
 handleAsk=function(extra)
   local target,wants=(extra or ''):match('^(.-)~(%a*)$')
   if target~=key() then return end
-  -- announce() itself skips repeats within 15 seconds, so several askers get one broadcast.
-  if wants:find('p',1,true) then announce(false) end
   if wants:find('c',1,true) and now()-cooldownsAskedAt>=30 then cooldownsAskedAt=now(); queueCooldowns() end
-  if wants:find('K',1,true) then for prof in pairs(craftable) do GF.queueCatalog(prof) end end
+  if wants:find('k',1,true) then for prof in pairs(craftable) do GF.queueCatalog(prof) end end
   if wants:find('q',1,true) and not GF.recentlyAsked('q-sent',20) then GF.queueMyRequests() end
-end
-
-function GF.applyDetail(prof,entry,record,byId)
-  local name,link,reagentText,gray=entry:match('^([^~]+)~([^~]*)~([^~]*)~?(%d*)$')
-  if not name then return end
-  if byId then name=GF.tokenName(clean(name)) else name=GF.localRecipeName(record,prof,clean(name)) end
-  recipeInfo[prof]=recipeInfo[prof] or {}
-  -- Details scanned on one of your own characters carry reagent names; keep them.
-  local existing=recipeInfo[prof][name]
-  if existing and not existing.remote then return end
-  if not link:match('^[ie]%d+$') then link=nil end
-  local reagents={}
-  for id,count in reagentText:gmatch('(%d+):(%d+)') do
-    if #reagents<12 then reagents[#reagents+1]={id=tonumber(id),n=tonumber(count)} end
-  end
-  recipeInfo[prof][name]={link=link,reagents=reagents,remote=true,gray=tonumber(gray)}
-  requestUpdate()
-end
--- A guildmate's list by ID (1.3.0+): kept as sent for sync checks, named here in your language.
-function GF.storeTokens(who,prof,tokens)
-  table.sort(tokens)
-  local record=db[who] or {professions={},updated=now()}
-  record.recipes=record.recipes or {}
-  record.recipeUpdated=record.recipeUpdated or {}
-  record.recipeRaw=record.recipeRaw or {}
-  record.recipeRaw[prof]=tokens
-  if record.recipeIds then record.recipeIds[prof]=nil end
-  local list,seen={},{}
-  for _,t in ipairs(tokens) do
-    local n=GF.tokenName(t)
-    if not seen[n] then seen[n]=true; list[#list+1]=n end
-  end
-  table.sort(list)
-  GF.recipeNews(who,prof,record.recipes[prof],list)
-  record.recipes[prof]=list
-  record.recipeUpdated[prof]=now()
-  -- A pull for this list still waiting in our queue is answered now; sending it would start another broadcast.
-  local g,h='G|'..key()..'|'..prof..'|'..who,'H|'..key()..'|'..prof..'|'..who
-  for i=#recipeQueue,1,-1 do if recipeQueue[i]==g or recipeQueue[i]==h then table.remove(recipeQueue,i) end end
-  db[who]=record
-  recipeReceived=recipeReceived+1
-  requestUpdate()
-end
--- U|who|prof|<old hash>~<new hash>~+id^-id...: applied when we hold exactly their old list, else we pull it all.
-function GF.applyChange(who,prof,extra)
-  local old,new,changes=(extra or ''):match('^(%d+)~(%d+)~(.*)$')
-  if not old then return end
-  local record=db[who]
-  local raw=record and record.recipeRaw and record.recipeRaw[prof]
-  local tokens
-  if type(raw)=='table' and listHash(raw)==tonumber(old) then
-    local set={}
-    for _,t in ipairs(raw) do set[t]=true end
-    for sign,t in changes:gmatch('([%+%-])([^%^]+)') do set[t]=(sign=='+') or nil end
-    tokens={}
-    for t in pairs(set) do tokens[#tokens+1]=t end
-    table.sort(tokens)
-    if listHash(tokens)~=tonumber(new) then tokens=nil end
-  end
-  if tokens then GF.storeTokens(who,prof,tokens)
-  elseif not GF.recentlyAsked(who..'|'..prof,60) then recipeQueue[#recipeQueue+1]='H|'..key()..'|'..prof..'|'..who end
-end
-function GF.applyCatalog(prof,entry)
-  local name,req,link=entry:match('^([^~]+)~(%d*)~([^~]*)$')
-  if not name then return end
-  name=clean(name)
-  if GF.isRankUpgrade(name,prof) then return end
-  recipeInfo[prof]=recipeInfo[prof] or {}
-  if not recipeInfo[prof][name] then
-    recipeInfo[prof][name]={link=link:match('^[ie]%d+$') and link or nil,reagents={},remote=true,source='Trainer',req=tonumber(req)}
-    requestUpdate()
-  end
 end
 function GF.receiveRecipe(msg,sender)
   if type(msg)~='string' then return end
-  local action,who,prof,extra=msg:match('^([^|]+)|([^|]+)|([^|]+)|?(.*)$')
-  if not action or not who or not craftable[prof] or who==key() then return end
-  if not senderMatches(sender,who) then return end
+  local action,who,rest=msg:match('^(%a)|([^|]+)|(.*)$')
+  if not action or who==key() or not senderMatches(sender,who) then return end
+  if action=='C' then GF.receiveCooldowns(who,rest); return end
+  local profW,extra=rest:match('^([^|]+)|?(.*)$')
+  local prof=profW and GF.decProf(profW)
+  if not craftable[prof] then return end
   local pendingKey=who..'|'..prof
-  local byId=action=='F' or action=='J' or action=='K' or action=='P' or action=='U' or action=='H'
-  if byId then GF.idPeers[nameId(who)]=true
-  elseif GF.idPeers[nameId(who)] and (action=='B' or action=='I' or action=='L' or action=='E' or action=='D' or action=='M' or action=='N') then
-    return
+  if action=='L' then
+    local count,list=extra:match('^(%w+)|?(.*)$')
+    count=GF.dec(count)
+    if not count or count>500 then return end
+    recipePending[pendingKey]={items={},seen={},expected=count,at=now()}
+    extra=list
+    action='M'
   end
-  if action=='F' then
-    local expected=tonumber(extra)
-    if not expected or expected<0 or expected>500 then return end
-    recipePending[pendingKey]={items={},seen={},expected=expected,ids=true}
-  elseif action=='J' then
+  if action=='M' then
     local pending=recipePending[pendingKey]
-    if not pending or not pending.ids or not extra then return end
-    for raw in extra:gmatch('[^~]+') do
-      local item=clean(raw)
-      if not pending.seen[item] and #pending.items<pending.expected then
-        pending.seen[item]=true
-        pending.items[#pending.items+1]=item
-      end
+    if not pending then return end
+    GF.addTokens(pending,extra)
+    if #pending.items==pending.expected then
+      recipePending[pendingKey]=nil
+      GF.storeTokens(who,prof,pending.items)
     end
-  elseif action=='K' then
-    local pending=recipePending[pendingKey]
-    if pending and pending.ids and #pending.items==pending.expected then GF.storeTokens(who,prof,pending.items) end
-    recipePending[pendingKey]=nil
-  elseif action=='P' then
-    for entry in (extra or ''):gmatch('[^%^]+') do GF.applyDetail(prof,entry,nil,true) end
-  elseif action=='U' then
-    GF.applyChange(who,prof,extra)
-  elseif action=='H' then
-    if extra==key() then queueRecipes(prof,false,'ids') end
-  elseif action=='B' then
-    local expected=tonumber(extra)
-    if not expected or expected<0 or expected>500 then return end
-    recipePending[pendingKey]={items={},seen={},expected=expected}
-  elseif action=='I' or action=='L' then
-    -- I carries one recipe name; L carries several, separated by '~'.
-    local pending=recipePending[pendingKey]
-    if not pending or pending.ids or not extra then return end
-    for raw in extra:gmatch(action=='L' and '[^~]+' or '.+') do
-      local item=clean(raw)
-      -- A dropped E/B can splice two broadcasts together; repeats mean the list is unreliable, so skip them.
-      if not pending.seen[item] and #pending.items<pending.expected then
-        pending.seen[item]=true
-        pending.items[#pending.items+1]=item
-      end
-    end
-  elseif action=='E' then
-    local pending=recipePending[pendingKey]
-    if pending and not pending.ids and #pending.items==pending.expected then
-      local record=db[who] or {professions={},updated=now()}
-      record.recipes=record.recipes or {}
-      record.recipeUpdated=record.recipeUpdated or {}
-      table.sort(pending.items)
-      record.recipeRaw=record.recipeRaw or {}
-      record.recipeRaw[prof]=pending.items
-      -- Keep spell IDs only for recipes still on the list; new ones arrive in the N messages that follow.
-      local ids=record.recipeIds and record.recipeIds[prof]
-      if ids then
-        local keep={}
-        for _,n in ipairs(pending.items) do keep[n]=ids[n] end
-        record.recipeIds[prof]=keep
-      end
-      local list=GF.translateRecipes(record,prof)
-      GF.recipeNews(who,prof,record.recipes[prof],list)
-      record.recipes[prof]=list
-      record.recipeUpdated[prof]=now()
-      -- A pull for this list still waiting in our queue is answered now; sending it would start another broadcast.
-      local pull='G|'..key()..'|'..prof..'|'..who
-      for i=#recipeQueue,1,-1 do if recipeQueue[i]==pull then table.remove(recipeQueue,i) end end
-      db[who]=record
-      recipeReceived=recipeReceived+1
-      requestUpdate()
-    end
-    recipePending[pendingKey]=nil
-  elseif action=='D' or action=='M' then
-    -- D carries one recipe's details; M carries several, separated by '^'.
-    for entry in (extra or ''):gmatch(action=='M' and '[^%^]+' or '.+') do GF.applyDetail(prof,entry,db[who]) end
-  elseif action=='N' then
-    -- Spell IDs for the list they just sent (index:id by position), checked against its hash.
-    local hash,idText=(extra or ''):match('^(%d+)~(.*)$')
-    local record=db[who]
-    local raw=record and record.recipeRaw and record.recipeRaw[prof]
-    if not hash or type(raw)~='table' or listHash(raw)~=tonumber(hash) then return end
-    record.recipeIds=record.recipeIds or {}
-    record.recipeIds[prof]=record.recipeIds[prof] or {}
-    for index,id in idText:gmatch('(%d+):(%d+)') do
-      local name=raw[tonumber(index)]
-      if name then record.recipeIds[prof][name]=tonumber(id) end
-    end
-    record.recipes[prof]=GF.translateRecipes(record,prof)
-    requestUpdate()
-  elseif action=='G' then
-    if extra==key() then queueRecipes(prof,false,'names') end
-  elseif action=='W' then
-    -- Trainer recipes, separated by '^'. 1.0.9 and earlier sent T/U with Forever's unlearned recipes; ignored.
-    for entry in (extra or ''):gmatch('[^%^]+') do GF.applyCatalog(prof,entry) end
-  elseif action=='C' then
-    local name,remaining=(extra or ''):match('^([^~]+)~(%d+)$')
-    if not name then return end
-    remaining=tonumber(remaining)
-    local record=db[who] or {professions={},updated=now()}
-    record.cooldowns=record.cooldowns or {}
-    -- A "ready" cooldown we never saw running is one of the global-cooldown blips older versions shared.
-    if remaining==0 and not record.cooldowns[clean(name)] then return end
-    record.cooldowns[clean(name)]={prof=prof,readyAt=remaining>0 and (now()+remaining) or 0,updated=now()}
-    db[who]=record
-    requestUpdate()
+  elseif action=='U' then GF.applyChange(who,prof,extra)
+  elseif action=='H' then if extra==key() then queueRecipes(prof,false) end
+  elseif action=='N' then GF.heardNeed(prof,extra)
+  elseif action=='D' then for entry in extra:gmatch('[^%^]+') do GF.applyDetail(prof,entry) end
+  elseif action=='W' then for entry in extra:gmatch('[^%^]+') do GF.applyCatalog(prof,entry) end
   end
+end
+local function announce(force)
+  if not (IsInGuild and IsInGuild()) then return end
+  local t=now()
+  -- Skill-ups can fire in bursts: wait out the 15 seconds, then send, instead of skipping the change.
+  if not force and t-lastBroadcast<15 then GF.announceDue=lastBroadcast+15; return end
+  GF.announceDue=nil
+  save()
+  sendSummary()
+  lastBroadcast=t
+end
+-- Check-ins, asks and requests (PREFIX). Roll calls and version probes (V) are read in the event handler.
+function GF.parseMessage(message,sender)
+  if type(message)~='string' then return end
+  local action,who,extra=message:match('^([^|]+)|([^|]+)|?(.*)$')
+  if not action or not who or who==key() then return end
+  if not senderMatches(sender,who) then return end
+  if action=='S' then handleSummary(who,extra)
+  elseif action=='A' then handleAsk(extra)
+  elseif action=='Q' or action=='Z' or action=='X' or action=='Y' then GF.receiveRequest(action,who,extra) end
+end
+-- 1.3.x and older can't read 1.4.0's messages. Their version notices (V on the old channel) still count, so they
+-- show as online with an older GuildForge, and they hear about this version when they log in or sync. Ours carry
+-- a "n" (new) flag, which older versions ignore, so 1.4.0 clients don't answer each other there.
+function GF.legacyHello()
+  if GF.legacyHelloAt and now()-GF.legacyHelloAt<60 then return end
+  GF.legacyHelloAt=now()
+  if IsInGuild and IsInGuild() then GF.legacyQueue[#GF.legacyQueue+1]='V|'..key()..'|'..VERSION..'|n' end
+end
+function GF.heardLegacy(msg,sender)
+  local who,version,flag=msg:match('^V|([^|]+)|?([^|]*)|?(.*)$')
+  if not who or flag=='n' or who==key() or not senderMatches(sender,who) then return end
+  GF.note('got from '..GF.plainText(sender)..' (older GuildForge): '..msg)
+  GF.noteVersion(who,version)
+  GF.markSeen(who)
+  GF.legacyHello()
 end
 local function linkCode(link)
   if type(link)~='string' then return nil end
@@ -1252,9 +1258,12 @@ end
 local function itemId(link)
   return type(link)=='string' and tonumber(link:match('item:(%d+)')) or nil
 end
-local function storeInfo(prof,name,link,icon,reagents,gray,spell)
+-- Your own recipe as its profession window shows it. A trainer's skill requirement seen earlier is kept.
+local function storeInfo(prof,tok,link,icon,reagents,gray)
   recipeInfo[prof]=recipeInfo[prof] or {}
-  recipeInfo[prof][name]={link=link,icon=icon,reagents=reagents,gray=gray,spell=spell}
+  local old=recipeInfo[prof][tok]
+  recipeInfo[prof][tok]={link=link,icon=icon,reagents=reagents,gray=gray,req=old and old.req,
+    source=old and old.source=='Trainer' and 'Trainer' or nil}
 end
 -- The spell ID in a recipe link ("enchant:7418" or "spell:7418").
 function GF.spellFromLink(link)
@@ -1263,66 +1272,15 @@ function GF.spellFromLink(link)
 end
 -- The skill level a recipe sorts by: where it turns gray (Forever's profession window), else what a trainer asks.
 function GF.recipeLevel(info) return info and (info.gray or info.req) or nil end
--- A recipe link code's name in this client's language, from the game: enchants by spell, others by item.
-function GF.linkName(link)
-  if type(link)~='string' then return nil end
-  local kind,id=link:match('^([ie])(%d+)$')
-  if not kind then return nil end
-  local name
-  if kind=='e' then name=GF.spellName(tonumber(id)) elseif GetItemInfo then name=GetItemInfo(tonumber(id)) end
-  if type(name)=='string' and not isSecret(name) and name~='' then return clean(name) end
-end
--- Of several names for one recipe (shared in different languages), the one to show here: the game's name for
--- it in your language, else the first alphabetically. preferred (your own recipes) wins over both.
-function GF.pickName(names,link,preferred)
-  local localName=GF.linkName(link)
-  local best
-  for _,name in ipairs(names) do
-    if preferred and preferred[name] then return name end
-    if name==localName then best=name
-    -- localName is nil while the game hasn't cached the item; the first name must still count.
-    elseif not best or (best~=localName and name<best) then best=name end
-  end
-  return best
-end
--- The name a recipe with this link has here: one you know, else one guildmates' details are saved under.
-function GF.nameForLink(prof,link,fallback)
-  local infos=recipeInfo and recipeInfo[prof]
-  if not link or not infos then return fallback end
-  local mine=db and db[key()] and db[key()].recipes and db[key()].recipes[prof]
-  local own={}
-  for _,n in ipairs(type(mine)=='table' and mine or {}) do own[n]=true end
-  local names={}
-  for name,info in pairs(infos) do if type(info)=='table' and info.link==link then names[#names+1]=name end end
-  return GF.pickName(names,link,own) or fallback
-end
--- Saves a finished scan and queues it for the guild when the recipe list changed.
+-- Saves a finished scan (a sorted list of recipe IDs) and shares it when it changed.
 GF.filterWarned={}
-local function commitScan(prof,recipes,warnFiltered,levels)
+local function commitScan(prof,recipes,warnFiltered)
   if #recipes==0 then return end
   table.sort(recipes)
   local record=db and db[key()]
   if not record then return end
   record.recipes=record.recipes or {}
-  record.recipeUpdated=record.recipeUpdated or {}
-  local function same(a,b)
-    if type(a)~='table' or type(b)~='table' or #a~=#b then return false end
-    for i=1,#a do if a[i]~=b[i] then return false end end
-    return true
-  end
-  -- The same list under two professions is a copy saved while a window was misnamed (before this version
-  -- checked translated names). This scan shows where it belongs: drop the copy, and don't let a copy saved
-  -- under this profession block the real, shorter list below.
-  for other,list in pairs(record.recipes) do
-    if other~=prof and same(list,recipes) then
-      record.recipes[other]=nil; record.recipeUpdated[other]=nil
-      log('Removed a copy of your '..GF.professionLabel(prof)..' recipes that was saved as '..GF.professionLabel(other)..'.')
-    end
-  end
   local old=record.recipes[prof]
-  for other,list in pairs(record.recipes) do
-    if other~=prof and same(list,old) then old=nil; break end
-  end
   -- Filtered windows may show fewer entries; don't erase a larger saved list.
   if old and #recipes<#old then
     -- Every craft rescans the window, so say it in chat once per profession per session; the message log gets each one.
@@ -1334,30 +1292,25 @@ local function commitScan(prof,recipes,warnFiltered,levels)
     return
   end
   local changed=not old or #old~=#recipes
-  if not changed then for i,name in ipairs(recipes) do if old[i]~=name then changed=true; break end end end
+  if not changed then for i,tok in ipairs(recipes) do if old[i]~=tok then changed=true; break end end end
   if changed then
     GF.recipeNews(key(),prof,old,recipes)
     record.recipes[prof]=recipes
-    record.recipeUpdated[prof]=now()
     GF.shareChange(prof,old,recipes)
-    log('Scanned '..#recipes..' visible '..GF.professionLabel(prof)..' recipes; queued guild sharing.')
-  elseif levels and not (record.levelsShared and record.levelsShared[prof]) then
-    -- Lists shared before 1.2.0 had no recipe levels; send this one again once so guildmates can sort by level.
-    queueRecipes(prof,true)
+    log('Scanned '..#recipes..' '..GF.professionLabel(prof)..' recipes; sharing '..(old and 'the change' or 'them')..' with the guild.')
   end
-  if levels then record.levelsShared=record.levelsShared or {}; record.levelsShared[prof]=true end
   requestUpdate()
 end
 -- Records a recipe cooldown seen in the trade window; a recipe that had one and now reports none is ready.
-function GF.noteRecipeCooldown(prof,recipe,remaining)
+function GF.noteRecipeCooldown(prof,tok,remaining)
   -- Forever reports a few seconds on every recipe right after crafting (the global cooldown); profession
   -- cooldowns run hours or days, so anything under a minute isn't one.
   if remaining and remaining<60 then remaining=0 end
-  local name=GF.cooldownName(recipe)
+  local k=GF.cooldownKey(prof,tok)
   local mine=db and db[key()]
-  local tracked=mine and mine.cooldowns and mine.cooldowns[name]
+  local tracked=mine and mine.cooldowns and mine.cooldowns[k]
   if (remaining and remaining>0) or tracked then
-    if setMyCooldown(name,prof,remaining or 0) then queueCooldowns() end
+    if setMyCooldown(k,prof,remaining or 0) then queueCooldowns() end
   end
 end
 -- A profession window is open: if your skill list missed this profession, learn its name there and re-share.
@@ -1389,6 +1342,16 @@ function GF.noteWindowSkill(prof,rank,maximum)
   save(); requestUpdate()
   if not listed then announce(false) end
 end
+-- A reagent slot's item and count; reagents the game gives no item for are left out.
+local function reagentList(count,itemLink,read)
+  local reagents={}
+  for r=1,count do
+    local _,_,n=read(r)
+    local id=itemId(itemLink(r))
+    if id then reagents[#reagents+1]={id=id,n=tonumber(n) or 1} end
+  end
+  return reagents
+end
 function GF.scanTradeSkill()
   if not (GetNumTradeSkills and GetTradeSkillInfo) then return end
   local windowName,windowRank,windowMax
@@ -1399,18 +1362,17 @@ function GF.scanTradeSkill()
   local recipes,seen={},{}
   for i=1,GetNumTradeSkills() do
     local name,kind=GetTradeSkillInfo(i)
-    if name and kind~='header' and not seen[name] then
-      local recipe=clean(name)
-      seen[name]=true; recipes[#recipes+1]=recipe
-      local reagents={}
-      for r=1,(GetTradeSkillNumReagents and GetTradeSkillNumReagents(i) or 0) do
-        local reagentName,_,count=GetTradeSkillReagentInfo(i,r)
-        local reagentLink=GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i,r)
-        reagents[#reagents+1]={id=itemId(reagentLink),n=tonumber(count) or 1,name=reagentName}
+    if name and kind~='header' then
+      local link=linkCode(GetTradeSkillItemLink and GetTradeSkillItemLink(i))
+      local tok=GF.recipeToken(GF.spellFromLink(GetTradeSkillRecipeLink and GetTradeSkillRecipeLink(i)),link)
+      if tok and not seen[tok] then
+        seen[tok]=true; recipes[#recipes+1]=tok
+        local reagents=reagentList(GetTradeSkillNumReagents and GetTradeSkillNumReagents(i) or 0,
+          function(r) return GetTradeSkillReagentItemLink and GetTradeSkillReagentItemLink(i,r) end,
+          function(r) return GetTradeSkillReagentInfo(i,r) end)
+        storeInfo(prof,tok,link,GetTradeSkillIcon and GetTradeSkillIcon(i),reagents)
+        if GetTradeSkillCooldown then GF.noteRecipeCooldown(prof,tok,tonumber(GetTradeSkillCooldown(i))) end
       end
-      storeInfo(prof,recipe,linkCode(GetTradeSkillItemLink and GetTradeSkillItemLink(i)),GetTradeSkillIcon and GetTradeSkillIcon(i),reagents,nil,
-        GF.spellFromLink(GetTradeSkillRecipeLink and GetTradeSkillRecipeLink(i)))
-      if GetTradeSkillCooldown then GF.noteRecipeCooldown(prof,recipe,tonumber(GetTradeSkillCooldown(i))) end
     end
   end
   commitScan(prof,recipes,true)
@@ -1422,18 +1384,17 @@ function GF.scanCraft()
   local recipes,seen={},{}
   for i=1,GetNumCrafts() do
     local name,_,kind=GetCraftInfo(i)
-    if name and kind~='header' and not seen[name] then
-      local recipe=clean(name)
-      seen[name]=true; recipes[#recipes+1]=recipe
-      local reagents={}
-      for r=1,(GetCraftNumReagents and GetCraftNumReagents(i) or 0) do
-        local reagentName,_,count=GetCraftReagentInfo(i,r)
-        local reagentLink=GetCraftReagentItemLink and GetCraftReagentItemLink(i,r)
-        reagents[#reagents+1]={id=itemId(reagentLink),n=tonumber(count) or 1,name=reagentName}
-      end
+    if name and kind~='header' then
       local craftLink=GetCraftItemLink and GetCraftItemLink(i)
-      storeInfo(prof,recipe,linkCode(craftLink),GetCraftIcon and GetCraftIcon(i),reagents,nil,
-        GF.spellFromLink(GetCraftRecipeLink and GetCraftRecipeLink(i)) or GF.spellFromLink(craftLink))
+      local link=linkCode(craftLink)
+      local tok=GF.recipeToken(GF.spellFromLink(GetCraftRecipeLink and GetCraftRecipeLink(i)) or GF.spellFromLink(craftLink),link)
+      if tok and not seen[tok] then
+        seen[tok]=true; recipes[#recipes+1]=tok
+        local reagents=reagentList(GetCraftNumReagents and GetCraftNumReagents(i) or 0,
+          function(r) return GetCraftReagentItemLink and GetCraftReagentItemLink(i,r) end,
+          function(r) return GetCraftReagentInfo(i,r) end)
+        storeInfo(prof,tok,link,GetCraftIcon and GetCraftIcon(i),reagents)
+      end
     end
   end
   commitScan(prof,recipes,false)
@@ -1465,24 +1426,24 @@ function GF.scanModernTradeSkill()
   recipeInfo[prof]=recipeInfo[prof] or {}
   local recipes,seen={},{}
   for _,recipeID in ipairs(T.GetAllRecipeIDs() or {}) do
-    local info=T.GetRecipeInfo(recipeID)
-    if info and info.name and not seen[info.name] then
-      local recipe=clean(info.name)
-      seen[info.name]=true
+    local tok=GF.recipeToken(recipeID)
+    local info=tok and not seen[tok] and T.GetRecipeInfo(recipeID)
+    if info then
+      seen[tok]=true
       if info.learned then
-        recipes[#recipes+1]=recipe
+        recipes[#recipes+1]=tok
         local link,reagents=GF.schematicDetails(recipeID)
-        storeInfo(prof,recipe,link,info.icon,reagents,tonumber(info.maxTrivialLevel),recipeID)
-        if T.GetRecipeCooldown then GF.noteRecipeCooldown(prof,recipe,tonumber((T.GetRecipeCooldown(recipeID)))) end
-      elseif not recipeInfo[prof][recipe] or recipeInfo[prof][recipe].source=='Not learned' then
+        storeInfo(prof,tok,link,info.icon,reagents,tonumber(info.maxTrivialLevel))
+        if T.GetRecipeCooldown then GF.noteRecipeCooldown(prof,tok,tonumber((T.GetRecipeCooldown(recipeID)))) end
+      elseif not recipeInfo[prof][tok] or recipeInfo[prof][tok].source=='Not learned' then
         -- Unlearned recipes feed your own "not known in guild" list. Forever doesn't give the skill a recipe
         -- needs, only the skill where it turns gray (maxTrivialLevel), which orders the list nearly the same.
         local link,reagents=GF.schematicDetails(recipeID)
-        recipeInfo[prof][recipe]={link=link,icon=info.icon,reagents=reagents,remote=true,source='Not learned',gray=tonumber(info.maxTrivialLevel)}
+        recipeInfo[prof][tok]={link=link,icon=info.icon,reagents=reagents,remote=true,source='Not learned',gray=tonumber(info.maxTrivialLevel)}
       end
     end
   end
-  commitScan(prof,recipes,true,true)
+  commitScan(prof,recipes,true)
 end
 -- Trainers list recipes nobody may know yet; catalogue them for the "not known in guild" list.
 local RANK_UPGRADES={Apprentice=true,Journeyman=true,Expert=true,Artisan=true,Master=true,Grand=true}
@@ -1529,14 +1490,6 @@ function GF.isRankUpgrade(name,prof,subText)
   if name==prof or GF.isRankWord(subText) then return true end
   return GF.isRankWord(name:match('^(%S+)%s')) or GF.isRankWord(name:match('%s(%S+)$'),true)
 end
--- Clears rank upgrades that older scans saved (and shared) as trainer recipes.
-function GF.purgeRankUpgrades()
-  for prof,list in pairs(recipeInfo or {}) do
-    for name,info in pairs(list) do
-      if type(info)=='table' and info.source and GF.isRankUpgrade(name,prof) then list[name]=nil end
-    end
-  end
-end
 function GF.scanTrainer()
   if not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
   local added=0
@@ -1550,17 +1503,17 @@ function GF.scanTrainer()
     if not craftable[prof] then localProf=reqSkill; prof=GF.englishProfession(reqSkill) end
     -- Rank upgrades are listed under the profession's own name with a rank as the subtext.
     if name and category~='header' and craftable[prof] and name~=localProf and not GF.isRankUpgrade(name,prof,subText) then
-      local recipe=clean(name)
+      -- A trainer names a recipe by what it makes; one with no item or enchant can't be told apart by ID.
+      local link=linkCode(GetTrainerServiceItemLink and GetTrainerServiceItemLink(i))
+      local tok=GF.recipeToken(nil,link)
       recipeInfo[prof]=recipeInfo[prof] or {}
-      if not recipeInfo[prof][recipe] then
-        -- Classic Era trainers don't list reagents; they fill in when a crafter shares the recipe.
-        local reagents={}
-        for r=1,(GetTrainerServiceNumReagents and GetTrainerServiceNumReagents(i) or 0) do
-          local reagentName,_,n
-          if GetTrainerServiceReagentInfo then reagentName,_,n=GetTrainerServiceReagentInfo(i,r) end
-          if reagentName then reagents[#reagents+1]={name=reagentName,n=tonumber(n) or 1} end
-        end
-        recipeInfo[prof][recipe]={link=linkCode(GetTrainerServiceItemLink and GetTrainerServiceItemLink(i)),icon=GetTrainerServiceIcon and GetTrainerServiceIcon(i),reagents=reagents,remote=true,source='Trainer',req=tonumber(req)}
+      local info=tok and recipeInfo[prof][tok]
+      if tok and not info then
+        -- Classic Era trainers don't list reagents by item; they arrive when a crafter shares the recipe.
+        recipeInfo[prof][tok]={link=link,icon=GetTrainerServiceIcon and GetTrainerServiceIcon(i),reagents={},remote=true,source='Trainer',req=tonumber(req)}
+        added=added+1
+      elseif info and info.source~='Trainer' then
+        info.source='Trainer'; info.req=info.req or tonumber(req)
         added=added+1
       end
     end
@@ -1614,8 +1567,8 @@ scanRecipes=function()
   GF.scanCraft()
   GF.scanModernTradeSkill()
 end
--- Sync asks for summaries; guildmates pull only the lists that differ. Older clients still get full lists.
--- Roll call: V|who|version|r asks everyone online to reply with their one-message summary.
+-- Sync asks for check-ins; guildmates pull only the lists that differ.
+-- Roll call: V|who|version|r asks everyone online to reply with their check-in.
 local lastRollCall=0
 local function rollCall(force)
   if not force and now()-lastRollCall<30 then return end
@@ -1632,11 +1585,9 @@ function GF.watchBlocked(elapsed)
   GF.sinceBlockCheck=0
   local blocked=GF.messagingBlocked()
   if blocked then
-    if not GF.held then
-      GF.held=true
-    end
+    GF.held=true
     GF.heldDropped=(GF.heldDropped or 0)+GF.queuedCount()
-    wipe(GF.profQueue); wipe(recipeQueue)
+    wipe(GF.profQueue); wipe(recipeQueue); wipe(GF.legacyQueue)
   elseif GF.held then
     GF.held=false
     return true
@@ -1649,7 +1600,7 @@ local function doSync()
   log('Guild sync request sent.')
 end
 function GF.doPush()
-  save(); fullQueuedAt={}; catalogQueuedAt={}; GF.shareAllRecipes(); checkCooldowns(); queueCooldowns()
+  save(); fullQueuedAt={}; catalogQueuedAt={}; GF.shareAllRecipes(true); checkCooldowns(); queueCooldowns()
   for prof in pairs(craftable) do GF.queueCatalog(prof) end
   log('Sharing all of your recipes with the guild ('..GF.queuedCount()..' messages queued).',true)
 end
@@ -1659,7 +1610,7 @@ function GF.doRefresh()
 end
 -- The window's Sync button: rescan and share your own professions, then ask the guild what changed.
 function GF.syncNow()
-  save(); announce(true); scanRecipes(); if checkCooldowns() then queueCooldowns() end
+  save(); scanRecipes(); if checkCooldowns() then queueCooldowns() end
   rollCall(true); requestUpdate()
   log('Your professions shared; guild sync request sent.')
 end
@@ -1694,70 +1645,29 @@ function GF.guildBucketKey()
   if GF.forever then return name end
   return name..' - '..realm()
 end
--- 1.0.7 and earlier saved Forever guilds and members with the realm; move them to realmless keys.
-function GF.dropForeverRealms(bucket)
-  local guilds=GuildForgeDB.guilds
-  local old=guilds[bucket..' - '..realm()]
-  if old and old.members then
-    guilds[bucket]=guilds[bucket] or {members={}}
-    for k,v in pairs(old.members) do if not guilds[bucket].members[k] then guilds[bucket].members[k]=v end end
-    guilds[bucket..' - '..realm()]=nil
-  end
-  local members=guilds[bucket] and guilds[bucket].members
-  if not members then return end
-  local renames={}
-  for k in pairs(members) do
-    local character=splitName(k)
-    if character and character~=k then renames[k]=character end
-  end
-  for k,character in pairs(renames) do
-    local record=members[k]; members[k]=nil
-    local current=members[character]
-    if not current or (record.updated or 0)>(current.updated or 0) then members[character]=record end
-  end
-end
 -- Points db at the current guild's members; returns true when the guild changed.
 local function selectGuild()
   if not GuildForgeDB or not playerName() then return false end
   local bucket=GF.guildBucketKey()
   if not bucket or bucket==currentGuild then return false end
-  if GF.forever then GF.dropForeverRealms(bucket) end
   GuildForgeDB.guilds[bucket]=GuildForgeDB.guilds[bucket] or {members={}}
   local members=GuildForgeDB.guilds[bucket].members
   for k,v in pairs(tempMembers) do if not members[k] then members[k]=v end end
   wipe(tempMembers)
-  -- Bring your own recipes along from the old shared list or from a guild this character left.
+  -- Bring your own recipes along from a guild this character left.
   local me=key()
   if not members[me] then
-    local mine=GuildForgeDB.members and GuildForgeDB.members[me]
-    if not mine then
-      for _,guild in pairs(GuildForgeDB.guilds) do
-        if guild.members and guild.members[me] then mine=guild.members[me]; break end
+    for _,guild in pairs(GuildForgeDB.guilds) do
+      local mine=guild.members and guild.members[me]
+      if mine then
+        members[me]={professions=mine.professions or {},updated=mine.updated,localPlayer=true,recipes=mine.recipes or {},cooldowns=mine.cooldowns or {},cdStamp=mine.cdStamp}
+        break
       end
-    end
-    if mine then
-      members[me]={professions=mine.professions or {},updated=mine.updated,localPlayer=true,recipes=mine.recipes or {},recipeUpdated=mine.recipeUpdated or {},cooldowns=mine.cooldowns or {},cdStamp=mine.cdStamp}
     end
   end
   currentGuild=bucket; db=members
   wipe(activeSeen); wipe(selectedCrafter)
   return true
-end
--- Older versions kept every guild in one list; move each member into the guild whose roster has them.
-function GF.migrateLegacy()
-  local legacy=GuildForgeDB and GuildForgeDB.members
-  if type(legacy)~='table' or not currentGuild then return end
-  local inGuild=IsInGuild and IsInGuild()
-  if inGuild and next(guildMembers)==nil then return end
-  local moved=0
-  for k,v in pairs(legacy) do
-    if k==key() or (inGuild and guildMembers[nameId(k)]) then
-      if not db[k] then db[k]=v; moved=moved+1 end
-      legacy[k]=nil
-    end
-  end
-  if next(legacy)==nil then GuildForgeDB.members=nil end
-  if moved>0 then requestUpdate() end
 end
 -- Saved data keeps people who have since left the guild; only show current roster members.
 -- The roster is only trusted when it's known to include offline members ("Show Offline" on, or offline entries seen).
@@ -1812,11 +1722,12 @@ function GF.debugReport()
     say('   saved: "'..who..'"  professions: '..(#profs>0 and table.concat(profs,', ') or 'none')..'; recipes: '..(#lists>0 and table.concat(lists,', ') or 'none')
       ..(guildMembers[id] and '' or '  |cffff5a5aNOT IN ROSTER (hidden, will be pruned)|r'))
   end
-  say('your summary: '..GF.safeText(GF.summaryPayload() or 'none yet')..'  (recipe lists show as number:count:hash; none means no profession window scanned yet)')
+  say('your check-in: '..GF.safeText(GF.summaryPayload() or 'none yet')..'  (numbers in base 36; r<profession>:<count>:<hash> per recipe list, none until a profession window is scanned)')
   local registered=C_ChatInfo and C_ChatInfo.IsAddonMessagePrefixRegistered
-  say(string.format('prefixes: registered=%s/%s (results %s/%s); addon messages heard: %d from any addon, %d GuildForge',
-    tostring(registered and registered(PREFIX)),tostring(registered and registered(RECIPE_PREFIX)),
-    tostring(GF.prefixResults and GF.prefixResults[1]),tostring(GF.prefixResults and GF.prefixResults[2]),GF.addonEvents or 0,GF.ourEvents or 0))
+  local function reg(p) return tostring(registered and registered(p)) end
+  local results=GF.prefixResults or {}
+  say(string.format('channels: registered=%s/%s/%s (results %s/%s/%s); addon messages heard: %d from any addon, %d GuildForge',
+    reg(PREFIX),reg(RECIPE_PREFIX),reg(LEGACY_PREFIX),tostring(results[1]),tostring(results[2]),tostring(results[3]),GF.addonEvents or 0,GF.ourEvents or 0))
   say('last messages (all of them: /gf log):')
   for i=math.max(1,#GF.trace-11),#GF.trace do
     say('   '..GF.trace[i]:gsub('|','||'):gsub('REJECTED','|cffff5a5aREJECTED|r'))
@@ -1847,9 +1758,9 @@ function GF.markSeen(who)
   if id and not activeSeen[id] then activeSeen[id]=displayName(who); if refreshMinimap then refreshMinimap() end end
 end
 
-
 -- Guild news: skill milestones, newly learned recipes and finished requests, found by comparing what
--- arrives with what was saved. Kept per guild, newest last, for the Home tab and the Discord bot.
+-- arrives with what was saved. Kept per guild, newest last, for the Home tab and the Discord bot. Recipes are
+-- saved by ID (r) and named when shown.
 GF.NEWS_MAX=150
 function GF.guildStore()
   if not currentGuild or db==tempMembers or not GuildForgeDB then return nil end
@@ -1875,7 +1786,7 @@ function GF.addNews(entry)
         if entry.t-(e.t or 0)<21600 then table.remove(list,i) end
         break
       end
-      if entry.name and e.name==entry.name then return end
+      if entry.r and e.r==entry.r then return end
     end
   end
   list[#list+1]=entry
@@ -1896,28 +1807,28 @@ function GF.skillNews(who,old,new)
     end
   end
 end
-function GF.othersKnow(who,prof,name)
+function GF.othersKnow(who,prof,tok)
   for other,record in pairs(db or {}) do
     local list=other~=who and record.recipes and record.recipes[prof]
-    if type(list)=='table' then for _,n in ipairs(list) do if n==name then return true end end end
+    if type(list)=='table' then for _,t in ipairs(list) do if t==tok then return true end end end
   end
   return false
 end
--- New recipes in a list: each one by name, or a count when there are many (plus any nobody else knows).
+-- New recipes in a list: each one, or a count when there are many (plus any nobody else knows).
 function GF.recipeNews(who,prof,old,new)
   if type(old)~='table' or #old==0 or type(new)~='table' then return end
   local had={}
-  for _,n in ipairs(old) do had[n]=true end
+  for _,t in ipairs(old) do had[t]=true end
   local fresh={}
-  for _,n in ipairs(new) do if not had[n] then fresh[#fresh+1]=n end end
+  for _,t in ipairs(new) do if not had[t] then fresh[#fresh+1]=t end end
   if #fresh==0 then return end
   if #fresh>3 then GF.addNews({who=who,kind='learnedMany',prof=prof,value=#fresh}) end
   local firsts=0
-  for _,n in ipairs(fresh) do
-    local first=not GF.othersKnow(who,prof,n)
+  for _,t in ipairs(fresh) do
+    local first=not GF.othersKnow(who,prof,t)
     if #fresh<=3 or (first and firsts<3) then
       if first then firsts=firsts+1 end
-      GF.addNews({who=who,kind='learned',prof=prof,name=n,first=first or nil})
+      GF.addNews({who=who,kind='learned',prof=prof,r=t,first=first or nil})
     end
   end
 end
@@ -1931,21 +1842,20 @@ function GF.newsText(e)
   if e.kind=='skill' then return who..' reached |cffffd100'..e.value..'|r '..prof end
   if e.kind=='took' then return who..' took up '..prof end
   if e.kind=='learned' then
-    local info=recipeInfo and recipeInfo[e.prof] and recipeInfo[e.prof][e.name]
-    return who..' learned '..GF.recipeLabel(e.name,info)..(e.first and '  |cffff9933first in the guild|r' or '')
+    local info=e.r and recipeInfo and recipeInfo[e.prof] and recipeInfo[e.prof][e.r]
+    return who..' learned '..GF.recipeLabel(GF.recipeName(e.prof,e.r),info)..(e.first and '  |cffff9933first in the guild|r' or '')
   end
   if e.kind=='learnedMany' then return who..' learned '..e.value..' '..prof..' recipes' end
   if e.kind=='filled' then
-    return who..' made '..((e.value or 1)>1 and (e.value..'× ') or '')..'|cffffd100'..e.name..'|r for '..GF.whoText(e.other)
+    return who..' made '..((e.value or 1)>1 and (e.value..'× ') or '')..'|cffffd100'..GF.recipeName(e.prof,e.r)..'|r for '..GF.whoText(e.other)
   end
   return who
 end
-
 -- Request board: guildmates post what they need crafted, a crafter takes it, and the poster marks it done.
--- The poster's copy is the real one. Q|who|id~prof~name~qty~age~takenBy~note posts or updates a request;
+-- The poster's copy is the real one. Q|who|id~prof~recipe~qty~age~takenBy~note posts or updates a request;
 -- Z|who|ids lists the poster's open ones (others are dropped); Y|crafter|poster~id takes one (~0 gives it
--- back); X|who|id~d or ~c closes one as done or cancelled. Summaries carry q<hash> so late logins catch up.
--- Older versions ignore all of these.
+-- back); X|who|id~d or ~c closes one as done or cancelled. Check-ins carry q<hash> so late logins catch up.
+-- Numbers and the recipe ID are base 36 (see GF.enc), so guildmates in any language know which recipe it is.
 GF.REQUEST_DAYS=3
 GF.REQUEST_MAX=5
 function GF.requestBoard()
@@ -1971,49 +1881,42 @@ function GF.requestHash(who)
   return #parts>0 and listHash(parts) or 0
 end
 function GF.requestPayload(r)
-  -- The note goes last, so a long recipe name only shortens the note.
-  return ('Q|'..key()..'|'..r.id..'~'..r.prof..'~'..r.name..'~'..r.qty..'~'..math.max(0,now()-r.t)..'~'..(r.takenBy or '')..'~'..(r.note or '')):sub(1,250)
+  -- The note goes last, so a long name only shortens the note.
+  return ('Q|'..key()..'|'..GF.enc(r.id)..'~'..GF.encProf(r.prof)..'~'..GF.encTok(r.tok)..'~'..GF.enc(r.qty)..'~'
+    ..GF.enc(math.max(0,now()-r.t))..'~'..(r.takenBy or '')..'~'..(r.note or '')):sub(1,250)
 end
--- R|who|id~link: the requested recipe's link, so guildmates in another language know which recipe it is.
-function GF.sendRequest(r)
-  addonSend(GF.requestPayload(r))
-  if r.link then addonSend('R|'..key()..'|'..r.id..'~'..r.link) end
-end
--- A request's recipe as it's named here (the poster may play in another language).
-function GF.requestName(r)
-  return r.link and GF.nameForLink(r.prof,r.link,r.name) or r.name
-end
-function GF.canMakeRequest(r) return GF.knowsRecipe(r.prof,GF.requestName(r)) end
+function GF.sendRequest(r) addonSend(GF.requestPayload(r)) end
+-- A request's recipe as it's named here.
+function GF.requestName(r) return GF.recipeName(r.prof,r.tok) end
+function GF.canMakeRequest(r) return GF.knowsRecipe(r.prof,r.tok) end
 function GF.queueMyRequests()
   local list=GF.requestsOf(key())
   local ids={}
-  for _,r in ipairs(list) do ids[#ids+1]=r.id end
+  for _,r in ipairs(list) do ids[#ids+1]=GF.enc(r.id) end
   addonSend('Z|'..key()..'|'..table.concat(ids,','))
   for _,r in ipairs(list) do GF.sendRequest(r) end
 end
-function GF.knowsRecipe(prof,name)
+function GF.knowsRecipe(prof,tok)
   local list=db and db[key()] and db[key()].recipes and db[key()].recipes[prof]
-  for _,n in ipairs(type(list)=='table' and list or {}) do if n==name then return true end end
+  for _,t in ipairs(type(list)=='table' and list or {}) do if t==tok then return true end end
   return false
 end
 function GF.isOnline(who) return who==key() or guildOnline[nameId(who)]==true end
-function GF.postRequest(prof,name,qty,note)
+function GF.postRequest(prof,tok,qty,note)
   local board=GF.requestBoard()
-  if not board or not craftable[prof] then log('Requests need a guild.',true); return nil end
+  if not board or not craftable[prof] or type(tok)~='string' then log('Requests need a guild.',true); return nil end
   if #GF.requestsOf(key())>=GF.REQUEST_MAX then
     log('You can have '..GF.REQUEST_MAX..' open requests. Mark one done or cancel it first.',true)
     return nil
   end
   GuildForgeDB.requestSeq=(GuildForgeDB.requestSeq or 0)+1
-  local r={id=GuildForgeDB.requestSeq,prof=prof,name=clean(name),qty=math.max(1,math.min(99,math.floor(tonumber(qty) or 1))),
+  local r={id=GuildForgeDB.requestSeq,prof=prof,tok=tok,qty=math.max(1,math.min(99,math.floor(tonumber(qty) or 1))),
     note=clean(note or ''):sub(1,60),t=now()}
   if r.note=='' then r.note=nil end
-  local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][r.name]
-  r.link=type(info)=='table' and info.link or nil
   board[key()]=board[key()] or {}
   board[key()][r.id]=r
   GF.sendRequest(r)
-  log('Posted '..r.qty..'× '..r.name..' on the request board.',true)
+  log('Posted '..r.qty..'× '..GF.requestName(r)..' on the request board.',true)
   requestUpdate()
   return r
 end
@@ -2022,8 +1925,8 @@ function GF.closeRequest(id,done)
   local r=board and board[key()] and board[key()][id]
   if not r then return end
   board[key()][id]=nil
-  addonSend('X|'..key()..'|'..id..'~'..(done and 'd' or 'c'))
-  if done and r.takenBy then GF.addNews({who=r.takenBy,kind='filled',prof=r.prof,name=r.name,value=r.qty,other=key()}) end
+  addonSend('X|'..key()..'|'..GF.enc(id)..'~'..(done and 'd' or 'c'))
+  if done and r.takenBy then GF.addNews({who=r.takenBy,kind='filled',prof=r.prof,r=r.tok,value=r.qty,other=key()}) end
   requestUpdate()
 end
 -- Take a request (or give it back). The crafter whispers the poster, who has to be online to take it.
@@ -2034,10 +1937,10 @@ function GF.takeRequest(r,giveBack)
     if r.takenBy or not GF.isOnline(r.who) then return end
     r.takenBy=key()
     if SendChat then
-      SendChat('[GuildForge] I can make '..r.qty..'× '..r.name..' for you (from the request board).','WHISPER',nil,displayName(r.who))
+      SendChat('[GuildForge] I can make '..r.qty..'× '..GF.requestName(r)..' for you (from the request board).','WHISPER',nil,displayName(r.who))
     end
   end
-  addonSend('Y|'..key()..'|'..r.who..'~'..r.id..(giveBack and '~0' or ''))
+  addonSend('Y|'..key()..'|'..r.who..'~'..GF.enc(r.id)..(giveBack and '~0' or ''))
   requestUpdate()
 end
 function GF.receiveRequest(action,who,extra)
@@ -2045,45 +1948,41 @@ function GF.receiveRequest(action,who,extra)
   if not board then return end
   extra=extra or ''
   if action=='Q' then
-    local id,prof,name,qty,age,taken,note=extra:match('^(%d+)~([^~]*)~([^~]+)~(%d+)~(%d+)~([^~]*)~?(.*)$')
-    if not id or not craftable[prof] or tonumber(age)>GF.REQUEST_DAYS*86400 then return end
-    id=tonumber(id)
+    local id,p,w,qty,age,taken,note=extra:match('^(%w+)~(%w+)~([^~]+)~(%w+)~(%w+)~([^~]*)~?(.*)$')
+    id,qty,age=GF.dec(id),GF.dec(qty),GF.dec(age)
+    local prof,tok=p and GF.decProf(p),w and GF.decTok(w)
+    if not (id and qty and age and tok and craftable[prof]) or age>GF.REQUEST_DAYS*86400 then return end
     board[who]=board[who] or {}
     local old=board[who][id]
-    local r={id=id,prof=prof,name=clean(name),qty=math.max(1,tonumber(qty) or 1),t=now()-tonumber(age),
-      takenBy=taken~='' and taken or nil,note=note~='' and clean(note):sub(1,60) or nil,link=old and old.link}
+    local r={id=id,prof=prof,tok=tok,qty=math.max(1,math.min(99,qty)),t=now()-age,
+      takenBy=taken~='' and taken or nil,note=note~='' and clean(note):sub(1,60) or nil}
     board[who][id]=r
-    -- Only fresh posts are announced, not the ones caught up on at login. One in another language is
-    -- recognised once its link (R) arrives.
-    r.fresh=not old and tonumber(age)<600 and not r.takenBy or nil
-    GF.announceRequest(who,r)
-  elseif action=='R' then
-    local id,link=extra:match('^(%d+)~([ie]%d+)$')
-    local r=id and board[who] and board[who][tonumber(id)]
-    if not r then return end
-    r.link=link
+    -- Only fresh posts are announced, not the ones caught up on at login.
+    r.fresh=not old and age<600 and not r.takenBy or nil
     GF.announceRequest(who,r)
   elseif action=='Z' then
     local keep={}
-    for id in extra:gmatch('%d+') do keep[tonumber(id)]=true end
+    for w in extra:gmatch('[^,]+') do local id=GF.dec(w); if id then keep[id]=true end end
     for id in pairs(board[who] or {}) do if not keep[id] then board[who][id]=nil end end
   elseif action=='X' then
-    local id,how=extra:match('^(%d+)~?(%a?)$')
+    local w,how=extra:match('^(%w+)~?(%a?)$')
+    local id=GF.dec(w)
     local list=board[who]
-    local r=list and id and list[tonumber(id)]
+    local r=list and id and list[id]
     if not r then return end
     list[r.id]=nil
-    if how=='d' and r.takenBy then GF.addNews({who=r.takenBy,kind='filled',prof=r.prof,name=GF.requestName(r),value=r.qty,other=who}) end
+    if how=='d' and r.takenBy then GF.addNews({who=r.takenBy,kind='filled',prof=r.prof,r=r.tok,value=r.qty,other=who}) end
   elseif action=='Y' then
-    local poster,id,back=extra:match('^(.-)~(%d+)~?(%d?)$')
+    local poster,w,back=extra:match('^(.-)~(%w+)~?(%d?)$')
+    local id=GF.dec(w)
     local list=poster and board[poster]
-    local r=list and list[tonumber(id)]
+    local r=list and id and list[id]
     if not r then return end
     if back=='0' then
       if r.takenBy==who then r.takenBy=nil end
     elseif not r.takenBy then
       r.takenBy=who
-      if poster==key() then log(displayName(who)..' will make your '..r.name..'.',true) end
+      if poster==key() then log(displayName(who)..' will make your '..GF.requestName(r)..'.',true) end
     end
     -- The poster settles who has it when two crafters answer at once.
     if poster==key() then GF.sendRequest(r) end
@@ -2104,7 +2003,7 @@ function GF.allRequests(term)
   for who in pairs(board or {}) do
     if who==key() or members[who] or not GF.rosterComplete() then
       for _,r in ipairs(GF.requestsOf(who)) do
-        local text=(r.name..' '..GF.requestName(r)..' '..r.prof..' '..GF.professionLabel(r.prof)..' '..displayName(who)..' '..(r.note or '')):lower()
+        local text=(GF.requestName(r)..' '..r.prof..' '..GF.professionLabel(r.prof)..' '..displayName(who)..' '..(r.note or '')):lower()
         if not term or term=='' or text:find(term,1,true) then list[#list+1]=r end
       end
     end
@@ -2328,12 +2227,11 @@ function GF.craftOrder(r,target,qty)
   if made>0 then GF.requestCraft(r,target,true) end
   return made
 end
-
--- Shopping list: recipes you plan to craft, combined into the mats you still need.
-function GF.shoppingKey(prof,name) return prof..'|'..name end
-local function changeShopping(prof,name,delta)
+-- Shopping list: recipes you plan to craft (by profession and recipe ID), combined into the mats you still need.
+function GF.shoppingKey(prof,tok) return prof..'|'..tok end
+local function changeShopping(prof,tok,delta)
   local list=GuildForgeDB.shopping
-  local k=GF.shoppingKey(prof,name)
+  local k=GF.shoppingKey(prof,tok)
   local qty=(list[k] or 0)+delta
   list[k]=qty>0 and qty or nil
   requestUpdate()
@@ -2341,18 +2239,20 @@ end
 local function shoppingEntries()
   local entries={}
   for k,qty in pairs(GuildForgeDB and GuildForgeDB.shopping or {}) do
-    local prof,name=k:match('^([^|]+)|(.+)$')
-    if prof then entries[#entries+1]={prof=prof,name=name,qty=qty,info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][name]} end
+    local prof,tok=k:match('^([^|]+)|(.+)$')
+    if prof then
+      entries[#entries+1]={prof=prof,key=tok,name=GF.recipeName(prof,tok),qty=qty,info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][tok]}
+    end
   end
-  table.sort(entries,function(a,b) return a.name<b.name end)
+  table.sort(entries,function(a,b) if a.name~=b.name then return a.name<b.name end return a.key<b.key end)
   return entries
 end
--- Combined reagent needs keyed by item id (or name when the id is unknown), plus a display order.
+-- Combined reagent needs keyed by item id, plus a display order.
 function GF.shoppingNeeds()
   local needs,order={},{}
   for _,e in ipairs(shoppingEntries()) do
     for _,r in ipairs(e.info and e.info.reagents or {}) do
-      local k=r.id or r.name
+      local k=r.id
       if k then
         local need=needs[k]
         if not need then need={reagent=r,need=0}; needs[k]=need; order[#order+1]=need end
@@ -2363,7 +2263,6 @@ function GF.shoppingNeeds()
   table.sort(order,function(a,b) return reagentName(a.reagent)<reagentName(b.reagent) end)
   return needs,order
 end
-
 -- Item tooltips: who in the guild crafts an item, which recipes use it, and shopping-list needs.
 function GF.buildIndex()
   recipeIndex={craftedBy={},usedIn={}}
@@ -2372,28 +2271,32 @@ function GF.buildIndex()
     if type(record)=='table' and type(record.recipes)=='table' then
       local character=displayName(who)
       for prof,list in pairs(record.recipes) do
-        local listed={}
-        for _,name in ipairs(type(list)=='table' and list or {}) do
-          if not listed[name] then
-            listed[name]=true
-            local k=prof..'|'..name
-            knownBy[k]=knownBy[k] or {}
-            table.insert(knownBy[k],character)
-          end
+        for _,tok in ipairs(type(list)=='table' and list or {}) do
+          local k=prof..'|'..tok
+          knownBy[k]=knownBy[k] or {}
+          table.insert(knownBy[k],character)
         end
       end
     end
   end
   for prof,list in pairs(recipeInfo or {}) do
-    for name,info in pairs(list) do
-      local kind,id=splitLink(info.link)
-      local crafters=knownBy[prof..'|'..name]
-      if kind=='i' and crafters then recipeIndex.craftedBy[id]=crafters end
+    for tok,info in pairs(list) do
+      local item=type(info.link)=='string' and tonumber(info.link:match('^i(%d+)$'))
+      local crafters=knownBy[prof..'|'..tok]
+      if item and crafters then
+        -- Two recipes can make the same item (Classic's transmutes to an essence): list each crafter once.
+        local into=recipeIndex.craftedBy[item]
+        if not into then into={}; recipeIndex.craftedBy[item]=into end
+        for _,c in ipairs(crafters) do
+          local dup=false
+          for _,x in ipairs(into) do if x==c then dup=true; break end end
+          if not dup then into[#into+1]=c end
+        end
+      end
       for _,r in ipairs(info.reagents or {}) do
-        local k=r.id or r.name
-        if k then
-          recipeIndex.usedIn[k]=recipeIndex.usedIn[k] or {}
-          table.insert(recipeIndex.usedIn[k],name)
+        if r.id then
+          recipeIndex.usedIn[r.id]=recipeIndex.usedIn[r.id] or {}
+          table.insert(recipeIndex.usedIn[r.id],{prof,tok})
         end
       end
     end
@@ -2408,15 +2311,21 @@ end
 function GF.addTooltipLines(tooltip,id)
   if not settings().tooltips or not db or type(id)~='number' or isSecret(id) then return end
   if indexDirty or not recipeIndex then GF.buildIndex() end
-  local name=GetItemInfo(id)
   local crafters=recipeIndex.craftedBy[id]
-  local usedIn=recipeIndex.usedIn[id] or (name and recipeIndex.usedIn[name])
-  local needs=GF.shoppingNeeds()
-  local need=needs[id] or (name and needs[name])
+  local usedIn=recipeIndex.usedIn[id]
+  local need=(GF.shoppingNeeds())[id]
   if not (crafters or usedIn or need) then return end
   tooltip:AddLine(' ')
   if crafters then tooltip:AddLine('|cffe7c483GuildForge:|r crafted by '..GF.shortList(crafters,4),.85,.85,.85,true) end
-  if usedIn then tooltip:AddLine('|cffe7c483GuildForge:|r used in '..GF.shortList(usedIn,3),.85,.85,.85,true) end
+  if usedIn then
+    local names,seen={},{}
+    for _,u in ipairs(usedIn) do
+      local n=GF.recipeName(u[1],u[2])
+      if not seen[n] then seen[n]=true; names[#names+1]=n end
+    end
+    table.sort(names)
+    tooltip:AddLine('|cffe7c483GuildForge:|r used in '..GF.shortList(names,3),.85,.85,.85,true)
+  end
   if need then
     local bags=GetItemCount and GetItemCount(id) or 0
     if bags<need.need then
@@ -2443,9 +2352,13 @@ function GF.hookTooltips()
   end
 end
 
--- Guild data per profession
+-- Guild data per profession. Kept until guild data changes (GF.dataVersion, bumped by requestUpdate), so bag
+-- updates and timers only redraw instead of rebuilding it.
+GF.gatherCache={}
 function GF.gather(prof)
-  local crafters,recipes,byName={},{},{}
+  local cached=GF.gatherCache[prof]
+  if cached and cached.version==GF.dataVersion then return cached.crafters,cached.recipes,cached.byKey end
+  local crafters,recipes,byKey={},{},{}
   local me=key()
   for who,record in pairs(currentMembers()) do
     if type(record)=='table' then
@@ -2459,12 +2372,10 @@ function GF.gather(prof)
         c.id=nameId(who)
         c.online=c.isMe or guildOnline[c.id]==true
         crafters[#crafters+1]=c
-        local listed={}
-        for _,name in ipairs(known or {}) do
-          if type(name)=='string' and not listed[name] then
-            listed[name]=true
-            local r=byName[name]
-            if not r then r={name=name,crafters={}}; byName[name]=r; recipes[#recipes+1]=r end
+        for _,tok in ipairs(known or {}) do
+          if type(tok)=='string' then
+            local r=byKey[tok]
+            if not r then r={key=tok,name=GF.recipeName(prof,tok),crafters={}}; byKey[tok]=r; recipes[#recipes+1]=r end
             r.crafters[#r.crafters+1]=c
             if c.isMe then r.mine=true end
           end
@@ -2482,20 +2393,18 @@ function GF.gather(prof)
   for _,r in ipairs(recipes) do table.sort(r.crafters,byAvailability) end
   -- Lowest skill level first, like the Not known in guild list; recipes with no level known go last.
   local info=recipeInfo and recipeInfo[prof] or {}
-  for _,r in ipairs(recipes) do r.level=GF.recipeLevel(info[r.name]) or 9999 end
+  for _,r in ipairs(recipes) do r.level=GF.recipeLevel(info[r.key]) or 9999 end
   table.sort(recipes,function(a,b)
     if a.level~=b.level then return a.level<b.level end
-    return a.name<b.name
+    if a.name~=b.name then return a.name<b.name end
+    return a.key<b.key
   end)
-  return crafters,recipes,byName
+  GF.gatherCache[prof]={version=GF.dataVersion,crafters=crafters,recipes=recipes,byKey=byKey}
+  return crafters,recipes,byKey
 end
 function GF.hasProfession(prof)
-  for _,record in pairs(currentMembers()) do
-    if type(record)=='table' then
-      for _,p in ipairs(record.professions or {}) do if p.name==prof then return true end end
-    end
-  end
-  return false
+  local crafters=GF.gather(prof)
+  return #crafters>0
 end
 local function found(text,term) return text and text:lower():find(term,1,true)~=nil end
 function GF.recipeMatches(r,prof,term)
@@ -2506,56 +2415,75 @@ function GF.recipeMatches(r,prof,term)
   end
   return false
 end
+-- By name, for the A-Z sort.
+local function byName(a,b) if a.name~=b.name then return a.name<b.name end return a.key<b.key end
 function GF.professionData(prof,term)
-  local crafters,recipes,byName=GF.gather(prof)
+  local crafters,recipes,byKey=GF.gather(prof)
   local filter=selectedCrafter[prof]
-  local matsOnly=GuildForgeDB and GuildForgeDB.ui.matsOnly
+  local ui=GuildForgeDB and GuildForgeDB.ui or {}
+  local matsOnly,onlineOnly=ui.matsOnly,ui.onlineOnly
   local d={crafters=crafters,recipes=recipes,crafterCount=#crafters,recipeCount=#recipes,fc={},fr={},unknown={},unknownTotal=0,ready=0,filter=filter}
   for _,c in ipairs(crafters) do
-    if term=='' or found(prof,term) or found(GF.professionLabel(prof),term) or found(c.character,term) then d.fc[#d.fc+1]=c end
+    if (term=='' or found(prof,term) or found(GF.professionLabel(prof),term) or found(c.character,term)) and (c.online or not onlineOnly) then
+      d.fc[#d.fc+1]=c
+    end
     if c.key==filter then d.filterName=c.character end
     if not d.top or c.rank>d.top.rank then d.top=c end
   end
   for _,r in ipairs(recipes) do
-    r.info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][r.name]
+    r.info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][r.key]
     r.times=craftableTimes(r.info)
     if (r.times or 0)>0 then d.ready=d.ready+1 end
     local byFilter=not filter
     if filter then for _,c in ipairs(r.crafters) do if c.key==filter then byFilter=true; break end end end
-    if byFilter and GF.recipeMatches(r,prof,term) and (not matsOnly or (r.times or 0)>0) then d.fr[#d.fr+1]=r end
+    -- Online only: someone online (you included) can make it right now.
+    local byOnline=not onlineOnly
+    if onlineOnly then for _,c in ipairs(r.crafters) do if c.online then byOnline=true; break end end end
+    if byFilter and byOnline and GF.recipeMatches(r,prof,term) and (not matsOnly or (r.times or 0)>0) then d.fr[#d.fr+1]=r end
   end
-  -- Recipes seen at trainers (or unlearned on Forever) that nobody in the guild has shared. Trainers in another
-  -- language list the same recipe under another name; its link says it's the same one.
-  local knownLinks,byLink,unknownNames={},{},{}
-  for _,r in ipairs(recipes) do if r.info and r.info.link then knownLinks[r.info.link]=true end end
-  for name,info in pairs(recipeInfo and recipeInfo[prof] or {}) do
-    if not byName[name] and type(info)=='table' and not (info.link and knownLinks[info.link]) then
-      if info.link then
-        if not byLink[info.link] then byLink[info.link]={}; unknownNames[#unknownNames+1]=info.link end
-        table.insert(byLink[info.link],name)
-      else unknownNames[#unknownNames+1]=name end
+  -- Recipes seen at trainers (or unlearned on Forever) that nobody in the guild has shared. A trainer names a
+  -- recipe by its item and a profession window by its spell, so recipes that make an item someone in the guild
+  -- already crafts count as known, and one recipe listed both ways shows once.
+  local knownLinks,byLink={},{}
+  for _,r in ipairs(recipes) do
+    local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][r.key]
+    if info and info.link then knownLinks[info.link]=true end
+  end
+  for tok,info in pairs(recipeInfo and recipeInfo[prof] or {}) do
+    if not byKey[tok] and type(info)=='table' and info.source and not (info.link and knownLinks[info.link]) then
+      -- Of two IDs for one recipe, keep the spell's (it names the recipe, not just its item); else the lowest.
+      local k=info.link or tok
+      local best=byLink[k]
+      local isSpell,bestSpell=tok:match('^%d+$')~=nil,best and best:match('^%d+$')~=nil
+      if not best or (isSpell and not bestSpell) or (isSpell==bestSpell and tok<best) then byLink[k]=tok end
     end
   end
-  for _,entry in ipairs(unknownNames) do
-    local name=byLink[entry] and GF.pickName(byLink[entry],entry) or entry
-    local info=recipeInfo[prof][name]
+  for _,tok in pairs(byLink) do
+    local info=recipeInfo[prof][tok]
     d.unknownTotal=d.unknownTotal+1
-    -- Nobody can share reagents for these, so skip the mat counting and leave them out of "Have mats".
-    local r={name=name,crafters={},info=info}
-    if not filter and not matsOnly and GF.recipeMatches(r,prof,term) then d.unknown[#d.unknown+1]=r end
+    -- Nobody can share reagents for these, so skip the mat counting and leave them out of the filters.
+    local r={key=tok,name=GF.recipeName(prof,tok),crafters={},info=info}
+    if not filter and not matsOnly and not onlineOnly and GF.recipeMatches(r,prof,term) then d.unknown[#d.unknown+1]=r end
   end
-  -- Lowest profession skill first: the skill a recipe needs (trainers), else where it turns gray (Forever's
-  -- profession window); recipes with neither go last.
-  table.sort(d.unknown,function(a,b)
-    local ra,rb=a.info.req or a.info.gray or 9999,b.info.req or b.info.gray or 9999
-    if ra~=rb then return ra<rb end
-    return a.name<b.name
-  end)
+  if ui.sortAZ then
+    table.sort(d.fr,byName)
+    table.sort(d.unknown,byName)
+  else
+    -- Lowest profession skill first: the skill a recipe needs (trainers), else where it turns gray (Forever's
+    -- profession window); recipes with neither go last.
+    table.sort(d.unknown,function(a,b)
+      local ra,rb=a.info.req or a.info.gray or 9999,b.info.req or b.info.gray or 9999
+      if ra~=rb then return ra<rb end
+      return byName(a,b)
+    end)
+  end
   if filter and not d.filterName then selectedCrafter[prof]=nil; d.filter=nil end
   return d
 end
 -- Counts and top crafter for every profession in one pass, for the All tab when nothing is searched.
 function GF.professionOverview()
+  local cached=GF.overviewCache
+  if cached and cached.version==GF.dataVersion then return cached.out end
   local out={}
   for _,prof in ipairs(professions) do out[prof]={crafterCount=0,recipeCount=0,seen={}} end
   for who,record in pairs(currentMembers()) do
@@ -2571,13 +2499,14 @@ function GF.professionOverview()
       for prof,list in pairs(type(record.recipes)=='table' and record.recipes or {}) do
         local o=out[prof]
         if o and type(list)=='table' then
-          for _,name in ipairs(list) do
-            if not o.seen[name] then o.seen[name]=true; o.recipeCount=o.recipeCount+1 end
+          for _,tok in ipairs(list) do
+            if not o.seen[tok] then o.seen[tok]=true; o.recipeCount=o.recipeCount+1 end
           end
         end
       end
     end
   end
+  GF.overviewCache={version=GF.dataVersion,out=out}
   return out
 end
 function GF.gatherCooldowns(prof,term)
@@ -2586,10 +2515,10 @@ function GF.gatherCooldowns(prof,term)
   for who,record in pairs(currentMembers()) do
     if type(record)=='table' and type(record.cooldowns)=='table' then
       local character=displayName(who)
-      for name,cd in pairs(record.cooldowns) do
+      for k,cd in pairs(record.cooldowns) do
         if type(cd)=='table' and (not prof or cd.prof==prof)
-          and (term=='' or found(character,term) or found(name,term) or found(GF.cooldownLabel(name),term) or found(cd.prof,term)) then
-          local entry={character=character,isMe=(who==me),name=name,prof=cd.prof,readyAt=cd.readyAt or 0,updated=cd.updated}
+          and (term=='' or found(character,term) or found(GF.cooldownLabel(k),term) or found(cd.prof,term) or found(GF.professionLabel(cd.prof),term)) then
+          local entry={character=character,isMe=(who==me),name=k,prof=cd.prof,readyAt=cd.readyAt or 0,updated=cd.updated}
           entry.online=entry.isMe or guildOnline[nameId(who)]==true
           entry.ready=entry.readyAt<=now()
           if entry.ready then ready=ready+1 end
@@ -2601,7 +2530,8 @@ function GF.gatherCooldowns(prof,term)
   table.sort(list,function(a,b)
     if a.ready~=b.ready then return a.ready end
     if a.readyAt~=b.readyAt then return a.readyAt<b.readyAt end
-    return a.character<b.character
+    if a.character~=b.character then return a.character<b.character end
+    return a.name<b.name
   end)
   return list,ready
 end
@@ -2816,7 +2746,8 @@ function GF.showCrafterTooltip(owner,prof,c)
   GameTooltip:AddLine(c.max>0 and (label..'  '..c.rank..' / '..c.max..'  ('..GF.rankTitle(c.max)..')') or (label..'  skill not shared'),1,1,1)
   GameTooltip:AddLine(c.recipeCount..' recipes shared',.8,.8,.8)
   GameTooltip:AddLine(GF.availabilityText(c),1,1,1)
-  GameTooltip:AddLine('Data updated '..GF.updatedLabel(c.updated),.6,.6,.6)
+  local record=db and db[c.key]
+  GameTooltip:AddLine('Data updated '..GF.updatedLabel(record and record.updated or c.updated),.6,.6,.6)
   if c.isMe then GameTooltip:AddLine('GuildForge v'..VERSION,.6,.6,.6)
   elseif activeSeen[c.id] then GameTooltip:AddLine('GuildForge '..GF.versionLabel(c.id),.6,.6,.6) end
   GameTooltip:AddLine(' ')
@@ -2843,7 +2774,7 @@ function GF.addRequestRow(ctx,r)
   local online=GF.isOnline(r.who)
   GF.setDot(b.dot,online)
   local shown=GF.requestName(r)
-  local info=recipeInfo[r.prof] and recipeInfo[r.prof][shown]
+  local info=recipeInfo[r.prof] and recipeInfo[r.prof][r.tok]
   b.icon:SetTexture(GF.recipeIcon(r.prof,info))
   b.name:SetText((r.qty>1 and ('|cffffffff'..r.qty..'×|r ') or '')..GF.recipeLabel(shown,info))
   local state=''
@@ -2985,7 +2916,7 @@ function GF.drawHome(ctx)
       b.icon:SetTexture(professionIcons[e.prof or ''] or QUESTION_ICON)
       b.text:SetText(GF.newsText(e))
       b.when:SetText(GF.agoText(math.max(0,now()-(e.t or 0))))
-      local info=e.name and recipeInfo[e.prof or ''] and recipeInfo[e.prof][e.name]
+      local info=e.r and recipeInfo[e.prof or ''] and recipeInfo[e.prof][e.r]
       b:SetScript('OnEnter',function(self) if GF.showLinkTooltip(self,info and info.link) then GameTooltip:Show() end end)
       b:SetScript('OnLeave',GameTooltip_Hide)
       b:SetScript('OnClick',function()
@@ -3122,7 +3053,7 @@ update=function()
     place(b,26,8)
   end
   local function addRecipe(prof,r)
-    local id=prof..'|'..r.name
+    local id=prof..'|'..r.key
     local open=recipeOpen[id]==true
     local b=acquire('recipe')
     nextStripe(b.stripe,.045)
@@ -3187,7 +3118,7 @@ update=function()
         place(rb,19,56)
       end
     else
-      addNote('|cff808080Reagents not shared yet. They appear once a crafter on GuildForge '..VERSION..'+ opens this profession and syncs.|r',56)
+      addNote('|cff808080Reagents not received yet. They arrive from a crafter who knows this recipe the next time one is online.|r',56)
     end
     if #r.crafters>0 then
       local list={}
@@ -3205,12 +3136,12 @@ update=function()
     end
     a.b1:SetScript('OnClick',function() releaseSearchFocus(); GF.requestCraft(r,target) end)
     a.b2:SetText('Add to list'); a.b2:Enable(); a.b2:Show()
-    a.b2:SetScript('OnClick',function() releaseSearchFocus(); changeShopping(prof,r.name,1); update() end)
-    local onList=GuildForgeDB.shopping[GF.shoppingKey(prof,r.name)]
+    a.b2:SetScript('OnClick',function() releaseSearchFocus(); changeShopping(prof,r.key,1); update() end)
+    local onList=GuildForgeDB.shopping[GF.shoppingKey(prof,r.key)]
     if r.mine or not craftable[prof] then a.b3:Hide()
     else
       a.b3:SetText('Request'); a.b3:Enable(); a.b3:Show()
-      a.b3:SetScript('OnClick',function() releaseSearchFocus(); GF.askRequest(prof,r.name,onList or 1) end)
+      a.b3:SetScript('OnClick',function() releaseSearchFocus(); GF.askRequest(prof,r.key,onList or 1) end)
       a.b3:SetScript('OnEnter',function(self)
         GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Post to the request board',1,.82,0)
         GameTooltip:AddLine('Guildmates who can make it see it on their Request Board and in chat, even when nobody is online right now.',.85,.85,.85,true)
@@ -3243,6 +3174,8 @@ update=function()
   local selected=selectedTab
   -- Searching from Home searches everything, like the All tab.
   if selected=='Home' and searching then selected='All' end
+  sortButton:SetShown(not specialTabs[selected] or (selected=='All' and searching))
+  sortButton:SetText(GuildForgeDB.ui.sortAZ and 'Sort: A-Z' or 'Sort: skill')
   if selected=='Home' then GF.drawHome(ctx)
   elseif selected=='Requests' then GF.drawRequests(ctx)
   elseif selected=='All' then
@@ -3296,9 +3229,9 @@ update=function()
         local times=craftableTimes(e.info)
         b.status:SetText(times==nil and '|cff808080Reagents unknown|r' or (times>=e.qty and '|cff40ff40Mats ready|r' or '|cffff5a5aMissing mats|r'))
         b.qty:SetText('x'..e.qty)
-        b.minus:SetScript('OnClick',function() changeShopping(e.prof,e.name,-1); update() end)
-        b.plus:SetScript('OnClick',function() changeShopping(e.prof,e.name,1); update() end)
-        b.remove:SetScript('OnClick',function() changeShopping(e.prof,e.name,-e.qty); update() end)
+        b.minus:SetScript('OnClick',function() changeShopping(e.prof,e.key,-1); update() end)
+        b.plus:SetScript('OnClick',function() changeShopping(e.prof,e.key,1); update() end)
+        b.remove:SetScript('OnClick',function() changeShopping(e.prof,e.key,-e.qty); update() end)
         b:SetScript('OnEnter',function(self) if GF.showLinkTooltip(self,e.info and e.info.link) then GameTooltip:Show() end end)
         b:SetScript('OnLeave',GameTooltip_Hide)
         b:SetScript('OnClick',function()
@@ -3506,6 +3439,8 @@ function GF.makeSettingsPanel(f,inset)
   local logHint=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); logHint:SetPoint('LEFT',logButton,'RIGHT',10,0)
   logHint:SetText('Every GuildForge message as it is sent and received, with a copy button for bug reports.')
   local done=smallButton(panel,'Done',90); done:SetPoint('BOTTOMRIGHT',-16,14)
+  local welcome=smallButton(panel,'Show welcome',120); welcome:SetPoint('RIGHT',done,'LEFT',-8,0)
+  welcome:SetScript('OnClick',function() panel:Hide(); GF.openWelcome() end)
   local version=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); version:SetPoint('BOTTOMLEFT',22,20)
   version:SetText('GuildForge v'..VERSION)
   done:SetScript('OnClick',function() panel:Hide() end)
@@ -3624,7 +3559,7 @@ local function makeWindow()
   gear:SetScript('OnLeave',GameTooltip_Hide)
 
   searchBox=CreateFrame('EditBox',nil,f,'InputBoxTemplate')
-  searchBox:SetSize(220,20); searchBox:SetPoint('TOPRIGHT',-148,-37); searchBox:SetAutoFocus(false)
+  searchBox:SetSize(220,20); searchBox:SetPoint('TOPRIGHT',-238,-37); searchBox:SetAutoFocus(false)
   local searchIcon=searchBox:CreateTexture(nil,'OVERLAY')
   searchIcon:SetTexture('Interface\\Common\\UI-Searchbox-Icon'); searchIcon:SetSize(14,14); searchIcon:SetPoint('RIGHT',-4,-1); searchIcon:SetVertexColor(.7,.7,.7)
   local placeholder=searchBox:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
@@ -3646,12 +3581,31 @@ local function makeWindow()
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Only show recipes you have the reagents for in your bags',1,1,1,true); GameTooltip:Show()
   end)
   matsCheck:SetScript('OnLeave',GameTooltip_Hide)
+  onlineCheck=CreateFrame('CheckButton',nil,f,'UICheckButtonTemplate')
+  onlineCheck:SetSize(24,24); onlineCheck:SetPoint('LEFT',matsLabel,'RIGHT',6,-1)
+  onlineCheck:SetChecked(GuildForgeDB.ui.onlineOnly)
+  local onlineLabel=f:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
+  onlineLabel:SetPoint('LEFT',onlineCheck,'RIGHT',0,1); onlineLabel:SetText('Online only')
+  onlineCheck:SetScript('OnClick',function(self) releaseSearchFocus(); GuildForgeDB.ui.onlineOnly=self:GetChecked() and true or false; update() end)
+  onlineCheck:SetScript('OnEnter',function(self)
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Only show crafters who are online, and recipes one of them (or you) can make right now',1,1,1,true); GameTooltip:Show()
+  end)
+  onlineCheck:SetScript('OnLeave',GameTooltip_Hide)
 
   local header=CreateFrame('Frame',nil,f,BACKDROP_TEMPLATE)
   header:SetPoint('TOPLEFT',16,-64); header:SetPoint('TOPRIGHT',-16,-64); header:SetHeight(40)
   headerIcon=header:CreateTexture(nil,'ARTWORK'); headerIcon:SetSize(32,32); headerIcon:SetPoint('LEFT',6,0); headerIcon:SetTexCoord(.07,.93,.07,.93)
   headerTitle=header:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); headerTitle:SetPoint('TOPLEFT',headerIcon,'TOPRIGHT',10,-2)
   headerSub=header:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); headerSub:SetPoint('BOTTOMLEFT',headerIcon,'BOTTOMRIGHT',10,3)
+  -- Recipe order: by skill level (the default) or A-Z. Shown wherever recipe lists are.
+  sortButton=smallButton(header,'',96); sortButton:SetPoint('TOPRIGHT',-6,-2)
+  sortButton:SetScript('OnClick',function() releaseSearchFocus(); GuildForgeDB.ui.sortAZ=not GuildForgeDB.ui.sortAZ or nil; update() end)
+  sortButton:SetScript('OnEnter',function(self)
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Recipe order',1,.82,0)
+    GameTooltip:AddLine(GuildForgeDB.ui.sortAZ and 'A to Z. Click to sort by skill level instead.' or 'By skill level, lowest first. Click to sort A to Z instead.',.85,.85,.85,true)
+    GameTooltip:Show()
+  end)
+  sortButton:SetScript('OnLeave',GameTooltip_Hide)
 
   local inset=CreateFrame('Frame',nil,f,BACKDROP_TEMPLATE)
   inset:SetPoint('TOPLEFT',16,-108); inset:SetPoint('BOTTOMRIGHT',-16,34); skin(inset,.75,.55,.45,.28)
@@ -3688,6 +3642,70 @@ local function openSettings()
   if not window then makeWindow() end
   if not window:IsShown() then save(); window:Show(); update() end
   window.settingsPanel:Show()
+end
+-- Welcome: a short tour the first time GuildForge loads, and again from Settings or /gf welcome. It also says
+-- what new players most often miss: only guildmates who have GuildForge too show up.
+GF.WELCOME_STEPS={
+  {'Interface\\Icons\\INV_Misc_Book_09','Share your professions','Open each of your profession windows once. GuildForge shares your skills and recipes with the guild and keeps them current as you learn more.'},
+  {'Interface\\Icons\\INV_Shirt_GuildTabard_01','Open GuildForge','Click the GF button on your minimap or type /gf. Home shows who is online and guild news; the tabs down the side list every profession.'},
+  {'Interface\\Icons\\INV_Misc_Spyglass_02','Find a crafter','Search for any recipe, crafter or reagent. Click a recipe to see its reagents and who can make it, then ask them or add it to your shopping list.'},
+  {'Interface\\Icons\\INV_Misc_Note_01','Post a request','Nobody online who can make it? Post a request: guildmates who can make it see it on the Request Board and get a chat message.'},
+}
+function GF.openWelcome()
+  if GuildForgeDB then GuildForgeDB.settings.welcomeSeen=true end
+  local d=GF.welcome
+  if not d then
+    d=CreateFrame('Frame','GuildForgeWelcome',UIParent,BACKDROP_TEMPLATE)
+    GF.welcome=d
+    d:SetSize(480,440); d:SetPoint('CENTER',0,40); d:SetFrameStrata('DIALOG'); d:SetToplevel(true)
+    d:SetMovable(true); d:EnableMouse(true); d:RegisterForDrag('LeftButton'); d:SetClampedToScreen(true)
+    d:SetScript('OnDragStart',d.StartMoving); d:SetScript('OnDragStop',d.StopMovingOrSizing)
+    if d.SetBackdrop then
+      d:SetBackdrop({bgFile='Interface\\DialogFrame\\UI-DialogBox-Background',edgeFile='Interface\\DialogFrame\\UI-DialogBox-Border',tile=true,tileSize=32,edgeSize=32,insets={left=11,right=12,top=12,bottom=11}})
+    end
+    local backing=d:CreateTexture(nil,'BACKGROUND',nil,-8)
+    backing:SetPoint('TOPLEFT',11,-12); backing:SetPoint('BOTTOMRIGHT',-12,11); backing:SetColorTexture(.07,.05,.035,1)
+    tinsert(UISpecialFrames,'GuildForgeWelcome')
+    local close=CreateFrame('Button',nil,d,'UIPanelCloseButton'); close:SetPoint('TOPRIGHT',-6,-6)
+    local logo=d:CreateTexture(nil,'ARTWORK'); logo:SetSize(36,36); logo:SetPoint('TOPLEFT',26,-24)
+    logo:SetTexture(professionIcons.Blacksmithing); logo:SetTexCoord(.07,.93,.07,.93)
+    local title=d:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); title:SetPoint('TOPLEFT',logo,'TOPRIGHT',12,-2)
+    title:SetText('Welcome to GuildForge')
+    local intro=d:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); intro:SetPoint('TOPLEFT',title,'BOTTOMLEFT',0,-4)
+    intro:SetWidth(370); intro:SetJustifyH('LEFT')
+    intro:SetText('See who in your guild can craft what, and what it takes to make it.')
+    -- Each step: an icon, a heading and two or three lines of text, which is taller than the icon, so the next
+    -- step hangs off the bottom of this one's text.
+    local above
+    for _,step in ipairs(GF.WELCOME_STEPS) do
+      local icon=d:CreateTexture(nil,'ARTWORK'); icon:SetSize(28,28); icon:SetTexture(step[1]); icon:SetTexCoord(.07,.93,.07,.93)
+      if above then icon:SetPoint('TOPLEFT',above,'BOTTOMLEFT',-40,-12) else icon:SetPoint('TOPLEFT',logo,'BOTTOMLEFT',4,-20) end
+      local head=d:CreateFontString(nil,'OVERLAY','GameFontNormal'); head:SetPoint('TOPLEFT',icon,'TOPRIGHT',12,0)
+      head:SetJustifyH('LEFT'); head:SetText(step[2])
+      local body=d:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); body:SetPoint('TOPLEFT',head,'BOTTOMLEFT',0,-3)
+      body:SetWidth(360); body:SetJustifyH('LEFT'); body:SetJustifyV('TOP'); body:SetText(step[3])
+      above=body
+    end
+    -- The one thing to know: guildmates without GuildForge don't show up.
+    local note=CreateFrame('Frame',nil,d)
+    note:SetPoint('TOPLEFT',above,'BOTTOMLEFT',-44,-16); note:SetPoint('RIGHT',d,'RIGHT',-26,0)
+    local tint=note:CreateTexture(nil,'BACKGROUND'); tint:SetAllPoints(); tint:SetColorTexture(.9,.65,.2,.14)
+    local bar=note:CreateTexture(nil,'ARTWORK'); bar:SetPoint('TOPLEFT'); bar:SetPoint('BOTTOMLEFT'); bar:SetWidth(3); bar:SetColorTexture(1,.75,.25,.9)
+    local noteText=note:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); noteText:SetPoint('TOPLEFT',12,-8)
+    noteText:SetWidth(400); noteText:SetJustifyH('LEFT'); noteText:SetJustifyV('TOP')
+    noteText:SetText('|cffffd100Works with guildmates who have GuildForge.|r Only guildmates with GuildForge 1.4.0 or newer show up and see your professions. Anyone without it isn\'t listed, so ask your guild to install it.')
+    note:SetHeight((noteText:GetStringHeight() or 30)+16)
+    local hint=d:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); hint:SetPoint('BOTTOMLEFT',26,24)
+    hint:SetText('Show this again from Settings.')
+    local done=smallButton(d,'Got it',90); done:SetPoint('BOTTOMRIGHT',-24,18)
+    done:SetScript('OnClick',function() d:Hide() end)
+    local open=smallButton(d,'Open GuildForge',130); open:SetPoint('RIGHT',done,'LEFT',-8,0)
+    open:SetScript('OnClick',function()
+      d:Hide()
+      if not (window and window:IsShown()) then toggle() end
+    end)
+  end
+  d:Show()
 end
 -- Esc > Options > AddOns entry on clients with the modern Settings panel (WoW: Forever).
 function GF.registerOptions()
@@ -3810,6 +3828,7 @@ SlashCmdList['GUILDFORGE']=function(message)
     log(string.format('sharing as %s (%s)',key(),GF.forever and 'WoW Forever' or 'Classic'),true)
   elseif message=='debug' then GF.debugReport()
   elseif message=='log' then GF.openLog()
+  elseif message=='welcome' then GF.openWelcome()
   elseif message=='requests' or message=='home' then
     if not window then makeWindow() end
     if not window:IsShown() then save(); window:Show() end
@@ -3829,11 +3848,11 @@ SlashCmdList['GUILDFORGE']=function(message)
     if minimapButton then minimapButton:SetShown(not GuildForgeDB.minimap.hide) end
     log('Minimap button '..(GuildForgeDB.minimap.hide and 'hidden' or 'shown')..'.',true)
   elseif message=='help' then
-    log('/guildforge opens the window; sync asks the guild for changes; push re-shares all your recipes; settings opens options; home and requests open those tabs; clear forgets received data and re-downloads it; minimap toggles the button; who lists guildmates and their versions; status shows counters; debug shows how names and messages are read; log opens the live message log.',true)
+    log('/guildforge opens the window; sync asks the guild for changes; push re-shares all your recipes; settings opens options; home and requests open those tabs; clear forgets received data and re-downloads it; minimap toggles the button; who lists guildmates and their versions; status shows counters; debug shows how names and messages are read; log opens the live message log; welcome shows the welcome tour again.',true)
   else toggle() end
 end
 -- Each client lacks some of these events, and registering an unknown one throws.
-for _,event in ipairs({'PLAYER_LOGIN','SKILL_LINES_CHANGED','CHAT_MSG_ADDON','PLAYER_GUILD_UPDATE',
+for _,event in ipairs({'PLAYER_LOGIN','PLAYER_LOGOUT','SKILL_LINES_CHANGED','CHAT_MSG_ADDON','PLAYER_GUILD_UPDATE',
   'TRADE_SKILL_SHOW','TRADE_SKILL_UPDATE','TRADE_SKILL_LIST_UPDATE','TRADE_SKILL_DATA_SOURCE_CHANGED','CRAFT_SHOW','CRAFT_UPDATE',
   'TRAINER_SHOW','TRAINER_UPDATE','UNIT_SPELLCAST_SUCCEEDED',
   'GUILD_ROSTER_UPDATE','BAG_UPDATE','GET_ITEM_INFO_RECEIVED','ITEM_DATA_LOAD_RESULT'}) do
@@ -3855,16 +3874,43 @@ clearMyData=function()
     if mine then db[me]=mine end
   end
   wipe(tempMembers); wipe(recipePending); wipe(pullRequestedAt); wipe(selectedCrafter); wipe(cdStampSeen)
+  wipe(GF.needs); wipe(GF.askedAt); wipe(GF.answers)
   local board=GF.requestBoard()
   for who in pairs(board or {}) do if who~=key() then board[who]=nil end end
-  GuildForgeDB.members=nil
   for _,list in pairs(recipeInfo or {}) do
-    for name,info in pairs(list) do
-      if type(info)~='table' or info.remote then list[name]=nil end
+    for tok,info in pairs(list) do
+      if type(info)~='table' or info.remote then list[tok]=nil end
     end
   end
+  requestUpdate()
   log('Cleared your GuildForge data. Downloading fresh data from the guild...',true)
   doSync()
+end
+-- Recipe names in your language for the Discord bot (companion/guildforge_discord.py), written when you log out
+-- or /reload. GuildForge itself never reads them back: everything it saves and shares is by ID.
+function GF.saveNames()
+  if type(GuildForgeDB)~='table' then return end
+  local old=type(GuildForgeNames)=='table' and type(GuildForgeNames.recipes)=='table' and GuildForgeNames.recipes or {}
+  local names={}
+  local function add(tok)
+    if type(tok)=='string' and names[tok]==nil then names[tok]=GF.lookupName(tok) or old[tok] or false end
+  end
+  for _,guild in pairs(GuildForgeDB.guilds or {}) do
+    for _,record in pairs(guild.members or {}) do
+      if type(record)=='table' then
+        for _,list in pairs(record.recipes or {}) do
+          for _,tok in ipairs(type(list)=='table' and list or {}) do add(tok) end
+        end
+        for k in pairs(record.cooldowns or {}) do if k~='t' then add(k) end end
+      end
+    end
+    for _,e in ipairs(guild.news or {}) do add(e.r) end
+    for _,posted in pairs(guild.requests or {}) do
+      for _,r in pairs(type(posted)=='table' and posted or {}) do if type(r)=='table' then add(r.tok) end end
+    end
+  end
+  for tok,name in pairs(names) do if not name then names[tok]=nil end end
+  GuildForgeNames={locale=GetLocale and GetLocale() or nil,updated=now(),recipes=names,transmute=GF.transmuteWord()}
 end
 -- Post a request: how many (1 to 99) and an optional note, both sent to everyone with the request.
 function GF.requestQty(text) return math.max(1,math.min(99,math.floor(tonumber(text) or 1))) end
@@ -3895,7 +3941,7 @@ function GF.requestDialog()
   local function post()
     local data=d.data
     d:Hide()
-    if data and GF.postRequest(data.prof,data.name,GF.requestQty(d.qty:GetText()),d.note:GetText()) then selectTab('Requests') end
+    if data and GF.postRequest(data.prof,data.tok,GF.requestQty(d.qty:GetText()),d.note:GetText()) then selectTab('Requests') end
   end
   d.minus:SetScript('OnClick',function() step(-1) end)
   d.plus:SetScript('OnClick',function() step(1) end)
@@ -3910,10 +3956,10 @@ function GF.requestDialog()
   d:Hide()
   return d
 end
-function GF.askRequest(prof,name,qty)
+function GF.askRequest(prof,tok,qty)
   local d=GF.requestDialog()
-  d.data={prof=prof,name=name}
-  d.title:SetText('Request '..name)
+  d.data={prof=prof,tok=tok}
+  d.title:SetText('Request '..GF.recipeName(prof,tok))
   d.qty:SetText(tostring(GF.requestQty(qty))); d.note:SetText('')
   d:Show()
   d.qty:SetFocus(); d.qty:HighlightText()
@@ -3926,21 +3972,28 @@ StaticPopupDialogs['GUILDFORGE_CLEAR']={
 }
 frame:SetScript('OnEvent',function(_,event,...)
   if event=='PLAYER_LOGIN' then
-    GF.initDB(); GF.purgeRankUpgrades(); selectGuild(); save(); GF.migrateLegacy()
+    GF.initDB(); selectGuild(); save()
     local register=(C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
-    if register then GF.prefixResults={register(PREFIX),register(RECIPE_PREFIX)} end
+    if register then GF.prefixResults={register(PREFIX),register(RECIPE_PREFIX),register(LEGACY_PREFIX)} end
     GF.makeMinimapButton()
     GF.registerOptions()
     GF.hookTooltips()
     requestRoster()
     log('v'..VERSION..' loaded. Click the GF minimap button or type /guildforge to open.')
+    if GF.wasReset then
+      log('GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you.',true)
+    end
+    -- The welcome tour, once, after the login messages have settled.
+    if not GuildForgeDB.settings.welcomeSeen then later(3,function() if not GuildForgeDB.settings.welcomeSeen then GF.openWelcome() end end) end
     -- Probe first so our name matches what guildmates see before the real sync goes out.
-    later(2,function() addonSend('V|'..key()..'|'..VERSION) end)
+    later(2,function() addonSend('V|'..key()..'|'..VERSION); GF.legacyHello() end)
     later(5,function()
       syncReady=true
       checkCooldowns()
       if GuildForgeDB.settings.syncOnLogin then rollCall(true) else sendSummary() end
     end)
+  elseif event=='PLAYER_LOGOUT' then
+    GF.saveNames()
   elseif event=='TRADE_SKILL_SHOW' or event=='TRADE_SKILL_UPDATE' or event=='TRADE_SKILL_LIST_UPDATE' or event=='TRADE_SKILL_DATA_SOURCE_CHANGED' or event=='CRAFT_SHOW' or event=='CRAFT_UPDATE' then
     if not scanScheduled then scanScheduled=true; later(0.3,scanRecipes) end
     -- Forever's profession window opens before its recipes load; look again once they have.
@@ -3961,13 +4014,22 @@ frame:SetScript('OnEvent',function(_,event,...)
   elseif event=='GUILD_ROSTER_UPDATE' then
     GF.refreshRoster()
     if selectGuild() then save() end
-    GF.migrateLegacy(); GF.pruneFormerMembers(); refreshMinimap(); requestUpdate()
-  elseif event=='BAG_UPDATE' or event=='GET_ITEM_INFO_RECEIVED' or event=='ITEM_DATA_LOAD_RESULT' then
+    GF.pruneFormerMembers(); refreshMinimap(); requestUpdate()
+  elseif event=='BAG_UPDATE' then
+    requestRedraw()
+  elseif event=='GET_ITEM_INFO_RECEIVED' or event=='ITEM_DATA_LOAD_RESULT' then
+    -- An item name arrived: recipes named by their item can show it now.
+    if GF.namesPending then GF.namesPending=false; GF.dataVersion=GF.dataVersion+1 end
     requestRedraw()
   elseif event=='CHAT_MSG_ADDON' then
     local prefix,msg,channel,sender=...
     -- Counts for /gf debug: every addon's messages, and ours that arrive somewhere unexpected.
     GF.addonEvents=(GF.addonEvents or 0)+1
+    if prefix==LEGACY_PREFIX then
+      -- 1.3.x and older: only their version notices are read; their data can't mix with 1.4.0's.
+      if channel=='GUILD' and type(msg)=='string' and not isSecret(msg) and msg:sub(1,2)=='V|' then GF.heardLegacy(msg,sender) end
+      return
+    end
     if prefix==PREFIX or prefix==RECIPE_PREFIX then
       GF.ourEvents=(GF.ourEvents or 0)+1
       if channel~='GUILD' or type(msg)~='string' or isSecret(msg) then
@@ -3996,7 +4058,8 @@ frame:SetScript('OnEvent',function(_,event,...)
       if senderMatches(sender,who) and nameId(who)~=nameId(key()) then GF.markSeen(who) end
     end
     if channel=='GUILD' then
-      if prefix==PREFIX then GF.parseMessage(msg,sender); requestUpdate() end
+      -- Handlers mark data changes themselves; a redraw keeps who's online and "updated" times current.
+      if prefix==PREFIX then GF.parseMessage(msg,sender); requestRedraw() end
       if prefix==RECIPE_PREFIX then GF.receiveRecipe(msg,sender) end
     end
   end
@@ -4004,6 +4067,7 @@ end)
 frame:SetScript('OnUpdate',function(_,elapsed)
   -- Professions channel first: it carries the small, time-sensitive messages.
   if GF.watchBlocked(elapsed) and syncReady then rollCall(true) end
+  if not GF.held and (next(GF.needs) or next(GF.answers)) then GF.flushNeeds() end
   local canSend=GF.queuedCount()>0 and IsInGuild and IsInGuild() and not GF.held
   for _,channel in ipairs(GF.channels) do GF.drainChannel(channel,elapsed,canSend) end
   if GF.announceDue and now()>=GF.announceDue then announce(false) end

@@ -4,7 +4,7 @@
 ## Author: TheFrosty02, Kota150
 ## Version: @project-version@
 ## X-Curse-Project-ID: 1780823
-## SavedVariables: GuildForgeDB
+## SavedVariables: GuildForgeDB, GuildForgeNames
 ## OptionalDeps: GuildBankToons
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 
