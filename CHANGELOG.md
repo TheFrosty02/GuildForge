@@ -18,7 +18,7 @@ All notable changes to GuildForge are listed here.
 - **Sort: skill / A-Z**, above recipe lists: by skill level as before, or alphabetically.
 
 ### Note
-- **Not known in guild** matches trainer recipes by the item or enchant they make. A trainer recipe the game names neither for isn't listed.
+- **Not known in guild** matches trainer recipes by the spell they teach on Forever, so two recipes that make the same item both show. Where the trainer doesn't name the spell (Classic Era), it matches them by the item or enchant they make, and a trainer recipe the game names neither for isn't listed.
 - **Discord bot:** update `guildforge_discord.py` along with the addon. It reads recipe names from GuildForgeNames, a second table GuildForge saves in the same file when you log out, in your game's language; GuildForgeDB itself now holds IDs only.
 
 ## [1.3.4] - 2026-11-29
