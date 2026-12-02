@@ -65,7 +65,7 @@ An optional Discord bot ([setup on GitHub](https://github.com/TheFrosty02/GuildF
 - **Search everything:** recipes, crafters, professions and reagents ("linen" finds everything that uses Linen Cloth), with **Have mats** and **Online only** filters, sorted by skill level or A-Z.
 - **Minimap button** with a badge showing how many guildmates are online with GuildForge.
 - **Message log:** Settings → Message log shows everything GuildForge sends and receives, live, with a **Copy** button that gets it ready to paste into Discord or a bug report.
-- **Any game language:** everything is shared by ID, so guildmates playing in any language see each other's recipes, requests and cooldowns in their own. (GuildForge's own buttons and messages are in English for now.)
+- **Any game language:** everything is shared by ID, so guildmates playing in any language see each other's recipes, requests and cooldowns in their own. GuildForge's own buttons and messages are translated into German, French, Spanish, Portuguese, Russian, Korean and Chinese, following your game's language.
 - **WoW Forever ready:** works with first and last names (and Forever's per-character realms), and holds its messages while the game blocks addon chat (like combat in instances).
 
 ![Settings](https://raw.githubusercontent.com/TheFrosty02/GuildForge/main/docs/screenshots/settings.png)

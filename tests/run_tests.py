@@ -8,6 +8,7 @@ guild channel. Not part of the addon download (.pkgmeta ignores tests/).
     .venv/bin/python tests/run_tests.py            # or pass another GuildForge.lua to test it
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -16,6 +17,13 @@ import lupa.lua51 as lua51
 HERE = os.path.dirname(os.path.abspath(__file__))
 ADDON_PATH = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', 'GuildForge.lua')
 ADDON = open(ADDON_PATH, encoding='utf-8').read()
+# Every Lua file GuildForge.toc loads, in order; the file under test stands in for GuildForge.lua.
+ADDON_FILES = []
+for _line in open(os.path.join(HERE, '..', 'GuildForge.toc'), encoding='utf-8'):
+    _line = _line.strip()
+    if _line.endswith('.lua'):
+        _path = os.path.join(HERE, '..', *_line.split('\\'))
+        ADDON_FILES.append((_line, ADDON if _line == 'GuildForge.lua' else open(_path, encoding='utf-8').read()))
 MOCK = open(os.path.join(HERE, 'mockwow.lua'), encoding='utf-8').read()
 failures = []
 # The game's spell and item names, which every client knows: filled as mock clients scan recipes (mockwow.lua).
@@ -73,8 +81,10 @@ class Player:
         self.lua.execute(MOCK)
         if setup:
             self.lua.execute(setup)
-        loader = self.lua.eval('function(src,folder) local c,e=loadstring(src,"@GuildForge.lua"); if not c then error(e,0) end; GF_NS={}; c(folder,GF_NS) end')
-        loader(source or ADDON, folder)
+        loader = self.lua.eval('function(src,name,folder) local c,e=loadstring(src,"@"..name); if not c then error(e,0) end; GF_NS=GF_NS or {}; c(folder,GF_NS) end')
+        # The files the TOC lists, in order (translations first); an older version's single file on its own.
+        for name, text in ([('GuildForge.lua', source)] if source else ADDON_FILES):
+            loader(text, name, folder)
 
     def fire(self, *args):
         self.lua.globals().GF_TEST_fire(*args)
@@ -685,6 +695,46 @@ def test_forever_cooldowns():
           real == 'Runed Copper Rod', 'blips=%r real=%r' % (blips, real))
 
 
+def test_transmute_longest():
+    alch = r"""
+      function IsPlayerSpell(id) return id==17187 or id==11479 or id==17559 or id==17560 or id==17561 or id==18560 end
+      function GetSpellCooldown(id)
+        if id==17187 then return GetTime(),48*3600 end
+        -- Mooncloth cast before the computer last booted: the start reads 2^32 ms in the future.
+        if id==18560 then return GetTime()+2^32/1000-3600,4*86400 end
+        return 0,0
+      end
+    """
+    cds = """(function() local out={} for _,c in ipairs((GF_NS.gatherCooldowns(nil,''))) do
+      out[#out+1]=c.name..'='..(c.ready and 'ready' or math.floor((c.readyAt-time())/3600)..'h') end
+      table.sort(out) return table.concat(out,',') end)()"""
+    # Classic Era: every transmute writes the one transmute timer; one that reads ready must not hide
+    # Arcanite's 48 hours, in the spell check or in the profession window.
+    c = Player('Kota', ['Alchemy', 300, 300], [], setup=alch)
+    c.fire('PLAYER_LOGIN')
+    run([c])
+    classic = c.lua.eval(cds)
+    c.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','17187',48*3600); GF_NS.noteRecipeCooldown('Alchemy','11479',nil); GF_NS.noteRecipeCooldown('Alchemy','17559',0)")
+    c.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','17187',0)")
+    classic_window = c.lua.eval(cds)
+    check('cooldowns: transmutes share a timer and the longest counts; Mooncloth reads past the 49.7-day wrap',
+          classic == '18560=94h,t=47h' and classic_window in ('18560=94h,t=47h', '18560=94h,t=48h'),
+          'classic=%r window=%r' % (classic, classic_window))
+    # Forever shares the timer the same way, and guildmates see it.
+    roster = "ROSTER={{'Kota Arkbinky',true},{'Frosty Ember',true}}"
+    realm = 'CAMWOW US2 Realm 1 PvE'
+    a = Player('Kota', ['Alchemy', 300, 300], [], realm, setup=roster + alch, surname='Arkbinky')
+    b = Player('Frosty', ['Tailoring', 10, 75], ['Bolt of Linen Cloth'], realm, setup=roster, surname='Ember')
+    for p in (a, b):
+        p.fire('PLAYER_LOGIN')
+    run([a, b])
+    mine, theirs = a.lua.eval(cds), b.lua.eval(cds)
+    a.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','11479',0)")
+    after = a.lua.eval(cds)
+    check('Forever: the shared transmute timer reaches guildmates, and a ready reading cannot end it early',
+          mine == '18560=94h,t=47h' and theirs == mine and after == mine,
+          'mine=%r theirs=%r after=%r' % (mine, theirs, after))
+
 GUILD_BANK = r'''
   -- GuildHold's API, stubbed: stock per item id, and every Request and callback recorded.
   BANK={has=true,stock={[2589]=120},calls={},callbacks=0}
@@ -1236,8 +1286,8 @@ def test_profession_names():
       local took=GF.newsText({who=who,kind='took',prof='Tailoring',t=time()})
       local d=GF.professionData('Tailoring','sastr')
       return took:gsub('|c%x%x%x%x%x%x%x%x',''):gsub('|r','')..' / '..#d.fc..' crafters found'""")
-    check('profession names: news and search use your language',
-          shown.endswith('took up Sastrería / 2 crafters found'), shown)
+    check('profession names: news and search use your language (and GuildForge\'s own words are Spanish too)',
+          shown.endswith('aprendió Sastrería / 2 crafters found'), shown)
 
 
 def test_filters():
@@ -1262,6 +1312,76 @@ def test_filters():
         and only == 'Bolt of Linen Cloth,Woolen Cape / Kota Arkbinky' \
         and az.split(' / ')[0] == 'Azure Silk Hood,Bolt of Linen Cloth,Woolen Cape'
     check('filters: Online only and A to Z', ok, 'ticked=%s | %s | %s | %s' % (ticked, everyone, only, az))
+
+
+LOCALES_DIR = os.path.join(HERE, '..', 'Locales')
+HELP_WORDS = ('sync', 'push', 'settings', 'home', 'requests', 'clear', 'minimap', 'who', 'status', 'debug', 'log', 'welcome')
+
+
+def used_phrases():
+    # Every phrase GuildForge.lua looks up: the literal inside each T(...), plus the ones it picks at run time.
+    found = set()
+    for m in re.finditer(r"""\bT\((?:old and )?(?:info\.source or )?(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""", ADDON):
+        found.add((m.group(1) if m.group(1) is not None else m.group(2)).replace("\\'", "'").replace('\\"', '"'))
+    found.update(['Scanned {1} {2} recipes; sharing them with the guild.', 'Not learned'])
+    return found
+
+
+def test_translations():
+    used = used_phrases()
+    codes = sorted(f[:-4] for f in os.listdir(LOCALES_DIR) if re.match(r'^[a-z]{2}[A-Z]{2}\.lua$', f))
+    toc = open(os.path.join(HERE, '..', 'GuildForge.toc'), encoding='utf-8').read()
+    listed = all(('Locales\\%s.lua' % c) in toc for c in codes)
+    same = all(open(os.path.join(HERE, '..', t), encoding='utf-8').read().count('Locales\\') == len(codes) + 1
+               for t in ('GuildForge_Forever.toc', 'GuildForge_Vanilla.toc'))
+    check('translations: every language file is in all three TOCs', listed and same, ', '.join(codes))
+    for code in codes + ['esMX']:
+        setup = "LOCALE='%s';" % code
+        try:
+            a, g = bank_player(setup)
+        except Exception as e:
+            check('translations %s: loads' % code, False, str(e)[:300])
+            continue
+        tr = {k: v for k, v in a.lua.globals().GF_NS.L.items()}
+        stale = sorted(set(tr) - used)
+        missing = sorted(used - set(tr))
+        marks = [k for k, v in tr.items() if sorted(re.findall(r'\{\d\}', k)) != sorted(re.findall(r'\{\d\}', v))]
+        bars = [k for k, v in tr.items() if '|' in v or not v.strip()]
+        help_text = tr.get(next((k for k in used if k.startswith('/guildforge opens')), ''), '')
+        lost = [w for w in HELP_WORDS if not re.search(r'(^|[^A-Za-z])%s([^A-Za-z]|$)' % w, help_text)]
+        check('translations %s: every phrase translated, none left over' % code, not stale and not missing,
+              'missing %s; not used %s' % (missing[:5], stale[:5]))
+        check('translations %s: same {1} {2} slots as the English, no | codes' % code, not marks and not bars,
+              '%s %s' % (marks[:3], bars[:3]))
+        check('translations %s: /gf help keeps the command words' % code, not lost, str(lost))
+        # Every screen and tooltip draws in this language without an error.
+        errors = []
+        def safely(label, fn):
+            try:
+                fn()
+            except Exception as e:
+                errors.append('%s: %s' % (label, str(e).splitlines()[0][:160]))
+        for tab in ('Home', 'All', 'Requests', 'Shopping', 'Tailoring', 'First Aid'):
+            safely('tab ' + tab, lambda: g.GF_TEST_tab(tab))
+        g.GF_TEST_tab('Tailoring')  # bank_player expanded Bolt of Linen Cloth there; it stays open
+        button = tr.get('Add to list', 'Add to list')
+        shown = g.GF_TEST_view()[1][button] is not None
+        hover = a.lua.eval("""function()
+          local failed={}
+          for _,f in ipairs(frames) do
+            local fn=f.__shown~=false and f.__scripts.OnEnter
+            if fn then local ok,e=pcall(fn,f); if not ok then failed[#failed+1]=tostring(e) end end
+          end
+          return table.concat(failed,' / ')
+        end""")
+        safely('tooltips', lambda: errors.append(hover()) if hover() else None)
+        for cmd in ('settings', 'welcome', 'help', 'who', 'minimap', 'minimap', 'home', 'requests'):
+            safely('/gf ' + cmd, lambda: g.SlashCmdList.GUILDFORGE(cmd))
+        safely('request dialog', lambda: a.lua.execute("GF_NS.askRequest('Tailoring',GF_NS.encTok and next(GuildForgeDB.recipeInfo.Tailoring) or '1',2)"))
+        safely('news', lambda: a.lua.execute("""for _,k in ipairs({'skill','took','learned','learnedMany','filled'}) do
+            GF_NS.newsText({who='Bob Smith',kind=k,prof='Tailoring',value=3,r='1',first=true,other='Bob Smith'}) end"""))
+        check('translations %s: every screen draws without an error, in this language' % code,
+              not errors and shown and button != 'Add to list', '; '.join(errors)[:400] + ' | button %r shown=%s' % (button, shown))
 
 
 def test_welcome():
@@ -1397,6 +1517,7 @@ if __name__ == '__main__':
     test_message_log()
     test_discord_bot()
     test_forever_cooldowns()
+    test_transmute_longest()
     test_filtered_scan_warns_once()
     test_update_notice()
     test_tab_clears_search()
@@ -1409,6 +1530,7 @@ if __name__ == '__main__':
     test_profession_names()
     test_filters()
     test_welcome()
+    test_translations()
     old = old_source()
     test_efficiency(old)
     if old:

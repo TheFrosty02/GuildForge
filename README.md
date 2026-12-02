@@ -66,7 +66,7 @@ If your guild uses the [GuildHold](https://github.com/kota150/GuildBankToons) ad
 - **Not known in guild** — recipes seen at trainers that nobody in the guild has learned yet, with the skill they require. Anyone's trainer visits fill in the list for the whole guild.
 - **Minimap button** — a "GF" bubble with a badge counting guildmates online with GuildForge. Left-click to open, right-click to sync, drag to move.
 - **Update notice** — when a guildmate has a newer GuildForge, you're told once per session and the window's footer shows it.
-- **Any game language** — everything is saved and shared by ID, so guildmates playing in Spanish, German, English or any other language see each other's professions, recipes, requests and cooldowns in their own language. GuildForge's own buttons and messages are still in English.
+- **Any game language** — everything is saved and shared by ID, so guildmates playing in Spanish, German, English or any other language see each other's professions, recipes, requests and cooldowns in their own language. GuildForge's own buttons, tooltips and messages are translated into German, French, Spanish, Brazilian Portuguese, Russian, Korean and Chinese (Simplified and Traditional), following your game's language; other languages show English. Slash commands are the same in every language.
 - **Light on guild chat** — each guildmate checks in with one short message, and only lists that changed are downloaded. Learning a recipe sends just that change, and a recipe's reagents go out once for the whole guild, to whoever doesn't have them yet.
 
 ### Settings
@@ -79,7 +79,7 @@ Click the gear next to **Sync** to toggle the minimap button, item tooltips, syn
 1. Install from CurseForge, or download this repository and put the `GuildForge` folder in your AddOns folder:
    - WoW Forever: `World of Warcraft/_forever_/Interface/AddOns/GuildForge`
    - Classic Era: `World of Warcraft/_classic_era_/Interface/AddOns/GuildForge`
-2. Make sure the folder contains `GuildForge.toc` and `GuildForge.lua`.
+2. Make sure the folder contains `GuildForge.toc`, `GuildForge.lua` and the `Locales` folder.
 3. Restart the game (or `/reload`) and enable GuildForge on the character select AddOns screen.
 
 ## Getting started

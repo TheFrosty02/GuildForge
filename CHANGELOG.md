@@ -7,6 +7,12 @@ All notable changes to GuildForge are listed here.
 ### Fixed
 - **Not known in guild keeps recipes that make the same item apart.** On Forever, recipes seen at trainers are saved by the spell they teach, so Goblin Mortar and The Mortar: Reloaded both show, and each is named like the recipe, not like the item it makes. Classic Era trainers don't name the spell, so there they're still matched by the item or enchant they make.
 
+## [1.4.1] - 2026-12-01
+
+### Fixed
+- **A transmute on cooldown no longer shows Ready.** All transmutes share one timer in GuildForge. A transmute that read as ready could overwrite Arcanite's 48 hours, so the timer flipped between ready and busy. The longest reading now counts, and a ready reading can't cut a running cooldown short.
+- **Mooncloth and other long cooldowns no longer show about 50 days too long.** A cooldown started before your computer last restarted reads about 49.7 days off in the game; GuildForge now corrects for it.
+
 ## [1.4.0] - 2026-12-01
 
 **Everyone in the guild needs this version to share with each other.** It talks on new guild channels, and the first time it loads it clears GuildForge's saved data once; your window, minimap and tooltip settings stay. Open each of your profession windows once afterwards to share your recipes again.
@@ -18,6 +24,7 @@ All notable changes to GuildForge are listed here.
 - **Older versions are told to update.** Guildmates on 1.3.x or older can't read this version's messages: they're told it's out when they log in or sync, and they show in your minimap tooltip with their version.
 
 ### Added
+- **GuildForge speaks your language:** German, French, Spanish (Spain and Latin America), Brazilian Portuguese, Russian, Korean, and Simplified and Traditional Chinese, picked from your game's language. Buttons, tooltips, the welcome tour, settings and chat messages are translated; slash commands stay the same (`/gf sync` and so on), and the message log stays in English for bug reports. Native speakers are welcome to suggest better wording.
 - **Welcome tour** the first time GuildForge loads: how to share your professions, open the window, find a crafter and post a request, and that only guildmates who have GuildForge show up. **Show welcome** in Settings (or `/gf welcome`) shows it again.
 - **Online only**, next to Have mats: only crafters who are online, and recipes one of them (or you) can make right now.
 - **Sort: skill / A-Z**, above recipe lists: by skill level as before, or alphabetically.
