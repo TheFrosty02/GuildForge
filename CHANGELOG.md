@@ -2,6 +2,11 @@
 
 All notable changes to GuildForge are listed here.
 
+## [Unreleased]
+
+### Fixed
+- **Not known in guild keeps recipes that make the same item apart.** On Forever, recipes seen at trainers are saved by the spell they teach, so Goblin Mortar and The Mortar: Reloaded both show, and each is named like the recipe, not like the item it makes. Classic Era trainers don't name the spell, so there they're still matched by the item or enchant they make.
+
 ## [1.4.0] - 2026-12-01
 
 **Everyone in the guild needs this version to share with each other.** It talks on new guild channels, and the first time it loads it clears GuildForge's saved data once; your window, minimap and tooltip settings stay. Open each of your profession windows once afterwards to share your recipes again.
@@ -18,7 +23,7 @@ All notable changes to GuildForge are listed here.
 - **Sort: skill / A-Z**, above recipe lists: by skill level as before, or alphabetically.
 
 ### Note
-- **Not known in guild** matches trainer recipes by the spell they teach on Forever, so two recipes that make the same item both show. Where the trainer doesn't name the spell (Classic Era), it matches them by the item or enchant they make, and a trainer recipe the game names neither for isn't listed.
+- **Not known in guild** matches trainer recipes by the item or enchant they make. A trainer recipe the game names neither for isn't listed.
 - **Discord bot:** update `guildforge_discord.py` along with the addon. It reads recipe names from GuildForgeNames, a second table GuildForge saves in the same file when you log out, in your game's language; GuildForgeDB itself now holds IDs only.
 
 ## [1.3.4] - 2026-11-29
