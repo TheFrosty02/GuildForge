@@ -660,6 +660,46 @@ def test_forever_cooldowns():
           real == 'Runed Copper Rod', 'blips=%r real=%r' % (blips, real))
 
 
+def test_transmute_longest():
+    alch = r"""
+      function IsPlayerSpell(id) return id==17187 or id==11479 or id==17559 or id==17560 or id==17561 or id==18560 end
+      function GetSpellCooldown(id)
+        if id==17187 then return GetTime(),48*3600 end
+        -- Mooncloth cast before the computer last booted: the start reads 2^32 ms in the future.
+        if id==18560 then return GetTime()+2^32/1000-3600,4*86400 end
+        return 0,0
+      end
+    """
+    cds = """(function() local out={} for _,c in ipairs((GF_NS.gatherCooldowns(nil,''))) do
+      out[#out+1]=c.name..'='..(c.ready and 'ready' or math.floor((c.readyAt-time())/3600)..'h') end
+      table.sort(out) return table.concat(out,',') end)()"""
+    # Classic Era: every transmute writes the one transmute timer; one that reads ready must not hide
+    # Arcanite's 48 hours, in the spell check or in the profession window.
+    c = Player('Kota', ['Alchemy', 300, 300], [], setup=alch)
+    c.fire('PLAYER_LOGIN')
+    run([c])
+    classic = c.lua.eval(cds)
+    c.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','17187',48*3600); GF_NS.noteRecipeCooldown('Alchemy','11479',nil); GF_NS.noteRecipeCooldown('Alchemy','17559',0)")
+    c.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','17187',0)")
+    classic_window = c.lua.eval(cds)
+    check('cooldowns: transmutes share a timer and the longest counts; Mooncloth reads past the 49.7-day wrap',
+          classic == '18560=94h,t=47h' and classic_window in ('18560=94h,t=47h', '18560=94h,t=48h'),
+          'classic=%r window=%r' % (classic, classic_window))
+    # Forever shares the timer the same way, and guildmates see it.
+    roster = "ROSTER={{'Kota Arkbinky',true},{'Frosty Ember',true}}"
+    realm = 'CAMWOW US2 Realm 1 PvE'
+    a = Player('Kota', ['Alchemy', 300, 300], [], realm, setup=roster + alch, surname='Arkbinky')
+    b = Player('Frosty', ['Tailoring', 10, 75], ['Bolt of Linen Cloth'], realm, setup=roster, surname='Ember')
+    for p in (a, b):
+        p.fire('PLAYER_LOGIN')
+    run([a, b])
+    mine, theirs = a.lua.eval(cds), b.lua.eval(cds)
+    a.lua.execute("GF_NS.noteRecipeCooldown('Alchemy','11479',0)")
+    after = a.lua.eval(cds)
+    check('Forever: the shared transmute timer reaches guildmates, and a ready reading cannot end it early',
+          mine == '18560=94h,t=47h' and theirs == mine and after == mine,
+          'mine=%r theirs=%r after=%r' % (mine, theirs, after))
+
 GUILD_BANK = r'''
   -- GuildHold's API, stubbed: stock per item id, and every Request and callback recorded.
   BANK={has=true,stock={[2589]=120},calls={},callbacks=0}
@@ -1441,6 +1481,7 @@ if __name__ == '__main__':
     test_message_log()
     test_discord_bot()
     test_forever_cooldowns()
+    test_transmute_longest()
     test_filtered_scan_warns_once()
     test_update_notice()
     test_tab_clears_search()

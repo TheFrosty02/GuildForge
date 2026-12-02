@@ -2,6 +2,12 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.4.1] - 2026-12-01
+
+### Fixed
+- **A transmute on cooldown no longer shows Ready.** All transmutes share one timer in GuildForge. A transmute that read as ready could overwrite Arcanite's 48 hours, so the timer flipped between ready and busy. The longest reading now counts, and a ready reading can't cut a running cooldown short.
+- **Mooncloth and other long cooldowns no longer show about 50 days too long.** A cooldown started before your computer last restarted reads about 49.7 days off in the game; GuildForge now corrects for it.
+
 ## [1.4.0] - 2026-12-01
 
 **Everyone in the guild needs this version to share with each other.** It talks on new guild channels, and the first time it loads it clears GuildForge's saved data once; your window, minimap and tooltip settings stay. Open each of your profession windows once afterwards to share your recipes again.

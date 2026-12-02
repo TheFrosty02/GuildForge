@@ -956,7 +956,7 @@ local COOLDOWN_SPELLS={[18560]='Tailoring',[17187]='Alchemy',[11479]='Alchemy',[
   [17559]='Alchemy',[17560]='Alchemy',[17561]='Alchemy',[17562]='Alchemy',[17563]='Alchemy',[17564]='Alchemy',[17565]='Alchemy',[17566]='Alchemy'}
 local COOLDOWN_ITEMS={[15846]='Leatherworking'}
 GF.TRANSMUTE_SPELL=17187
--- A cooldown's ID: its recipe's ("18560" for Mooncloth, "i15846" for the Salt Shaker), or "t" for Classic's
+-- A cooldown's ID: its recipe's ("18560" for Mooncloth, "i15846" for the Salt Shaker), or "t" for the
 -- transmutes, which share one timer.
 function GF.cooldownKey(prof,tok)
   local id=tonumber(tok)
@@ -976,6 +976,9 @@ function GF.remainingFrom(start,duration)
   if isSecret(start) or isSecret(duration) then return nil end
   start,duration=tonumber(start),tonumber(duration)
   if not start or not duration or start==0 or duration<=1.5 then return 0 end
+  -- A long cooldown that started before the computer last booted reports its start about 49.7 days
+  -- (2^32 milliseconds) in the future.
+  if start>GetTime() then start=start-2^32/1000 end
   return math.max(0,start+duration-GetTime())
 end
 -- Returns true when the stored ready time moved by more than a minute.
@@ -985,6 +988,11 @@ local function setMyCooldown(k,prof,remaining)
   mine.cooldowns=mine.cooldowns or {}
   local readyAt=remaining>0 and (now()+math.floor(remaining)) or 0
   local old=mine.cooldowns[k]
+  -- Profession cooldowns never end early: a "ready" reading with more than a minute still to go is a
+  -- misreading (a transmute recipe or spell check that reports no cooldown), not the timer ending.
+  -- (A saved time over a week out is the 49.7-day misreading above, not a real cooldown.)
+  local left=old and (old.readyAt or 0)-now() or 0
+  if readyAt==0 and left>60 and left<7*86400 then return false end
   mine.cooldowns[k]={prof=prof,readyAt=readyAt,updated=now()}
   local changed=not old or math.abs((old.readyAt or 0)-readyAt)>60
   -- Check-ins carry this stamp so guildmates only ask for cooldowns after a change.
@@ -994,8 +1002,17 @@ end
 local function checkCooldowns()
   if not db then return false end
   local changed=false
+  -- Every transmute writes the one transmute timer: the longest one counts, or a transmute that reads
+  -- as ready would hide Arcanite's 48 hours.
+  local longest={}
   for id,prof in pairs(COOLDOWN_SPELLS) do
-    if GF.knowsSpell(id) and setMyCooldown(GF.cooldownKey(prof,tostring(id)),prof,GF.remainingFrom(GF.spellCooldown(id))) then changed=true end
+    if GF.knowsSpell(id) then
+      local k,left=GF.cooldownKey(prof,tostring(id)),GF.remainingFrom(GF.spellCooldown(id))
+      if left and (not longest[k] or left>longest[k].left) then longest[k]={prof=prof,left=left} end
+    end
+  end
+  for k,cd in pairs(longest) do
+    if setMyCooldown(k,cd.prof,cd.left) then changed=true end
   end
   for id,prof in pairs(COOLDOWN_ITEMS) do
     if (GetItemCount and GetItemCount(id) or 0)>0 then
@@ -1320,6 +1337,11 @@ function GF.noteRecipeCooldown(prof,tok,remaining)
   -- cooldowns run hours or days, so anything under a minute isn't one.
   if remaining and remaining<60 then remaining=0 end
   local k=GF.cooldownKey(prof,tok)
+  -- One window scan reads every transmute into the one transmute timer; keep the longest of this scan.
+  local scan=GF.cooldownScan
+  if not scan or scan.at~=GetTime() then scan={at=GetTime()}; GF.cooldownScan=scan end
+  if scan[k] and scan[k]>(remaining or 0) then remaining=scan[k] end
+  if remaining then scan[k]=remaining end
   local mine=db and db[key()]
   local tracked=mine and mine.cooldowns and mine.cooldowns[k]
   if (remaining and remaining>0) or tracked then
