@@ -62,17 +62,17 @@ An optional Discord bot ([setup on GitHub](https://github.com/TheFrosty02/GuildF
 - **Item tooltips:** hover any item to see which guildmates craft it and which recipes use it.
 - **Cooldowns:** Mooncloth, transmutes and the Salt Shaker are tracked and shared, so the guild knows who's ready.
 - **Not known in guild:** recipes seen at trainers that nobody has learned yet, sorted by the skill they need. Everyone's trainer visits fill it in.
-- **Search everything:** recipes, crafters, professions and reagents ("linen" finds everything that uses Linen Cloth), plus a **Have mats** filter.
+- **Search everything:** recipes, crafters, professions and reagents ("linen" finds everything that uses Linen Cloth), with **Have mats** and **Online only** filters, sorted by skill level or A-Z.
 - **Minimap button** with a badge showing how many guildmates are online with GuildForge.
 - **Message log:** Settings → Message log shows everything GuildForge sends and receives, live, with a **Copy** button that gets it ready to paste into Discord or a bug report.
-- **Any game language:** professions are recognised on Spanish, German and other clients, and guildmates' recipes show in your language. (GuildForge's own buttons and messages are in English for now.)
+- **Any game language:** everything is shared by ID, so guildmates playing in any language see each other's recipes, requests and cooldowns in their own. GuildForge's own buttons and messages are translated into German, French, Spanish, Portuguese, Russian, Korean and Chinese, following your game's language.
 - **WoW Forever ready:** works with first and last names (and Forever's per-character realms), and holds its messages while the game blocks addon chat (like combat in instances).
 
 ![Settings](https://raw.githubusercontent.com/TheFrosty02/GuildForge/main/docs/screenshots/settings.png)
 
 ## Getting started
 
-1. Install GuildForge and log in.
+1. Install GuildForge and log in. A short welcome tour shows the basics (you can bring it back from Settings).
 2. Click the **GF** minimap button or type `/gf`.
 3. Open each of your professions once, so GuildForge can share your recipes.
 4. Visit your trainers to fill in **Not known in guild**.
@@ -88,6 +88,7 @@ Get your guildmates to install it too: the more people running GuildForge, the m
 | `/gf who` | List guildmates online with GuildForge and their versions |
 | `/gf clear` | Forget received data and download it fresh |
 | `/gf log` | Open the message log |
+| `/gf welcome` | Show the welcome tour again |
 | `/gf debug` | Show how names and messages are read, for bug reports |
 
 `/guildforge` and `/gforge` work too.
@@ -95,7 +96,7 @@ Get your guildmates to install it too: the more people running GuildForge, the m
 ## FAQ
 
 **Will it spam guild chat?**
-No. GuildForge uses hidden addon messages that never show up in chat. When you log in, each guildmate answers with one short summary, and only the data that actually changed gets sent. It's built to stay light even in large guilds.
+No. GuildForge uses hidden addon messages that never show up in chat. When you log in, each guildmate answers with one short check-in, and only the data that actually changed gets sent. A recipe's reagents go out once for the whole guild. It's built to stay light even in large guilds, and it shares its sending pace with GuildHold and Village Command.
 
 **Does everyone in the guild need it?**
 Only people who want to appear in the list or see it. Anyone without GuildForge simply isn't listed.
@@ -105,6 +106,9 @@ Your profession skill levels, the recipes you know, your profession cooldowns an
 
 **Does it work across my alts?**
 Yes. Data is kept separately for each guild, so alts in different guilds never mix.
+
+**Why did my GuildForge data reset in 1.4.0?**
+1.4.0 saves and shares everything by ID, so it works the same in every game language, and it starts fresh once. Your settings stay. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to see each other; older versions are told to update.
 
 **Something looks wrong.**
 Open Settings and click **Clear my data**. GuildForge forgets what it received and downloads everything fresh, keeping your own professions. If that doesn't fix it, open the **Message log**, click **Copy** and paste it into a GitHub issue.

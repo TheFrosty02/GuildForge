@@ -60,17 +60,17 @@ If your guild uses the [GuildHold](https://github.com/kota150/GuildBankToons) ad
 - Requests wait for a bank officer's approval in GuildHold. Chat lists what was requested and anything the bank couldn't cover; the buttons are greyed out when the bank has none of it.
 
 ### And more
-- **Search** recipes, crafters, professions and reagents (try "linen") across the whole guild, plus a **Have mats** filter for things you can craft right now.
+- **Search** recipes, crafters, professions and reagents (try "linen") across the whole guild, with a **Have mats** filter for things you can craft right now, an **Online only** filter for what someone online can make, and recipes sorted by skill level or **A-Z**.
 - **Item tooltips** show which guildmates craft an item and which recipes use it.
 - **Cooldowns** — Mooncloth, transmutes and the Salt Shaker are tracked and shared, so the guild can see who's ready.
 - **Not known in guild** — recipes seen at trainers that nobody in the guild has learned yet, with the skill they require. Anyone's trainer visits fill in the list for the whole guild.
 - **Minimap button** — a "GF" bubble with a badge counting guildmates online with GuildForge. Left-click to open, right-click to sync, drag to move.
 - **Update notice** — when a guildmate has a newer GuildForge, you're told once per session and the window's footer shows it.
-- **Any game language** — professions are recognised on Spanish, German and other clients, and guildmates' recipes show in your language when they're on 1.2.2 or later. GuildForge's own buttons and messages are still in English.
-- **Light on guild chat** — syncs send a short fingerprint of each recipe list, and guildmates only download lists that changed. Lists travel as recipe IDs, about half the messages of names, and learning a recipe sends just that change.
+- **Any game language** — everything is saved and shared by ID, so guildmates playing in Spanish, German, English or any other language see each other's professions, recipes, requests and cooldowns in their own language. GuildForge's own buttons, tooltips and messages are translated into German, French, Spanish, Brazilian Portuguese, Russian, Korean and Chinese (Simplified and Traditional), following your game's language; other languages show English. Slash commands are the same in every language.
+- **Light on guild chat** — each guildmate checks in with one short message, and only lists that changed are downloaded. Learning a recipe sends just that change, and a recipe's reagents go out once for the whole guild, to whoever doesn't have them yet.
 
 ### Settings
-Click the gear next to **Sync** to toggle the minimap button, item tooltips, syncing on login and quiet mode, adjust the window scale, or re-share all of your recipes. If your data ever looks wrong, **Clear my data** forgets everything you've received from guildmates (keeping your own professions) and downloads it fresh.
+Click the gear next to **Sync** to toggle the minimap button, item tooltips, syncing on login and quiet mode, adjust the window scale, re-share all of your recipes, or show the welcome tour again (it appears once, the first time GuildForge loads). If your data ever looks wrong, **Clear my data** forgets everything you've received from guildmates (keeping your own professions) and downloads it fresh.
 
 ![Settings panel](docs/screenshots/settings.png)
 
@@ -79,7 +79,7 @@ Click the gear next to **Sync** to toggle the minimap button, item tooltips, syn
 1. Install from CurseForge, or download this repository and put the `GuildForge` folder in your AddOns folder:
    - WoW Forever: `World of Warcraft/_forever_/Interface/AddOns/GuildForge`
    - Classic Era: `World of Warcraft/_classic_era_/Interface/AddOns/GuildForge`
-2. Make sure the folder contains `GuildForge.toc` and `GuildForge.lua`.
+2. Make sure the folder contains `GuildForge.toc`, `GuildForge.lua` and the `Locales` folder.
 3. Restart the game (or `/reload`) and enable GuildForge on the character select AddOns screen.
 
 ## Getting started
@@ -106,6 +106,7 @@ Your guildmates need GuildForge too — the more people running it, the more com
 | `/guildforge who` | List guildmates online with GuildForge and their versions |
 | `/guildforge status` | Print sync counters |
 | `/guildforge log` | Open the live message log (also in Settings), with Copy for bug reports |
+| `/guildforge welcome` | Show the welcome tour again (also in Settings) |
 | `/guildforge debug` | Print how your name, the roster and recent messages are read |
 | `/guildforge scan` | With a profession window open: show what GuildForge can read from it, and save your recipes |
 
@@ -124,7 +125,7 @@ Answers are only visible to the person who asked (or sent to them by DM with `re
 
 ### Who runs it
 
-WoW addons can't reach the internet, so the bot reads the data GuildForge saves on the PC it runs on (`SavedVariables/GuildForge.lua`), which the game writes when you **log out or `/reload`**. So:
+WoW addons can't reach the internet, so the bot reads the data GuildForge saves on the PC it runs on (`SavedVariables/GuildForge.lua`), which the game writes when you **log out or `/reload`**. GuildForge saves recipes by ID; the names the bot shows come from a second table in that file, `GuildForgeNames`, written in that game's language. So:
 
 - **One person runs it**: usually an officer who plays often. Nobody else needs anything besides GuildForge itself; guildmates just use the commands in Discord.
 - It runs on **the same PC that plays WoW** with GuildForge, signed in to a character in the guild. That game collects everyone's professions from guild chat while it's online; the bot picks them up at the next logout or `/reload` and updates the leaderboard within seconds.
@@ -156,7 +157,7 @@ Other settings: `guild` (if your saved data has more than one guild), `account` 
 
 - **WoW Forever** (`GuildForge_Forever.toc`, interface 16001 from the beta) is the main target. GuildForge reads recipes from Forever's profession window, appears in the minimap addon menu and in Esc → Options → AddOns, supports first and last names, and holds guild messages while the game blocks addon chat (for example in combat in instances), sending them afterwards. If Forever launches with a different interface number, update the TOC.
 - **Classic Era** (`GuildForge_Vanilla.toc`, interface 11509) runs from the same files.
-- Guildmates on older GuildForge versions still sync with newer ones; they just won't see reagent details, cooldowns or the faster summary syncing until they update.
+- **1.4.0 and later don't share with 1.3.x or older** (new guild channels, IDs only). Guildmates on an older version are told to update, and show in the minimap tooltip with their version. 1.4.0 clears saved data once when it first loads, keeping settings.
 
 ## Releasing
 

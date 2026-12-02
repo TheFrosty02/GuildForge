@@ -16,6 +16,7 @@ local function newObj(kind,name)
     if k=='Enable' or k=='Disable' then return function(self) self.__disabled=(k=='Disable') end end
     if k=='IsEnabled' then return function(self) return not self.__disabled end end
     if k=='GetWidth' or k=='GetHeight' or k=='GetStringHeight' or k=='GetFrameLevel' or k=='GetEffectiveScale' then return function() return 10 end end
+    if k=='GetStringWidth' then return function(self) return #(self.__text or '')*6 end end
     if k=='GetCenter' then return function() return 0,0 end end
     if k=='HasFocus' or k=='GetChecked' or k=='IsOwned' then return function() return false end end
     if k=='GetNormalTexture' or k=='GetCheckedTexture' or k=='GetFontString' then return function() return newObj('region') end end
@@ -23,8 +24,10 @@ local function newObj(kind,name)
     return function() return nil end
   end})
 end
+-- The client's language: set LOCALE (e.g. 'deDE') before loading to see GuildForge's text translated.
+function GetLocale() return LOCALE or 'enUS' end
 KNOWN_EVENTS={}
-for _,e in ipairs({'PLAYER_LOGIN','SKILL_LINES_CHANGED','CHAT_MSG_ADDON','PLAYER_GUILD_UPDATE','TRADE_SKILL_SHOW','TRADE_SKILL_UPDATE','CRAFT_SHOW','CRAFT_UPDATE','TRAINER_SHOW','TRAINER_UPDATE','UNIT_SPELLCAST_SUCCEEDED','GUILD_ROSTER_UPDATE','BAG_UPDATE','GET_ITEM_INFO_RECEIVED'}) do KNOWN_EVENTS[e]=true end
+for _,e in ipairs({'PLAYER_LOGIN','PLAYER_LOGOUT','SKILL_LINES_CHANGED','CHAT_MSG_ADDON','PLAYER_GUILD_UPDATE','TRADE_SKILL_SHOW','TRADE_SKILL_UPDATE','CRAFT_SHOW','CRAFT_UPDATE','TRAINER_SHOW','TRAINER_UPDATE','UNIT_SPELLCAST_SUCCEEDED','GUILD_ROSTER_UPDATE','BAG_UPDATE','GET_ITEM_INFO_RECEIVED'}) do KNOWN_EVENTS[e]=true end
 function CreateFrame(kind,name)
   local f=newObj(kind,name); frames[#frames+1]=f
   if name then _G[name]=f end
@@ -93,16 +96,39 @@ function GetTradeSkillInfo(i) return TS_RECIPES[i],'easy' end
 function GetTradeSkillNumReagents() return 1 end
 function GetTradeSkillReagentInfo() return 'Linen Cloth',nil,1 end
 function GetTradeSkillReagentItemLink() return '|Hitem:2589::|h[Linen Cloth]|h' end
-function GetTradeSkillItemLink(i) return '|Hitem:'..(1250+i)..'::|h[x]|h' end
 function GetTradeSkillIcon() return 1 end
 function GetTradeSkillCooldown(i) return TS_COOLDOWNS and TS_COOLDOWNS[TS_RECIPES[i]] end
 function GetItemCount() return 0 end
-function GetItemInfo() return nil end
+-- Item names: those a test sets in ITEM_NAMES, and the items mock recipes make (once some client made one).
+ITEM_NAMES={}
+function GetItemInfo(id) return ITEM_NAMES[id] or (PY_LOOKUP_ITEM and type(id)=='number' and PY_LOOKUP_ITEM(id)) or nil end
 function GetItemIcon() return 134400 end
--- Apprentice profession spells are named after their profession, as on an English client; any other spell is 'Spell'.
+-- Apprentice profession spells are named after their profession, as on an English client.
 SPELL_NAMES={[2259]='Alchemy',[2018]='Blacksmithing',[7411]='Enchanting',[4036]='Engineering',[2108]='Leatherworking',
   [2575]='Mining',[8613]='Skinning',[3908]='Tailoring',[2550]='Cooking',[3273]='First Aid',[7620]='Fishing'}
-function GetSpellInfo(id) return SPELL_NAMES[id] or 'Spell' end
+-- Recipes get a spell ID and an item ID from their (English) name, the same on every client, like the game's.
+-- TRANSLATE maps a name in this client's language to the English one. Every client can name every recipe
+-- spell: the test runner hands out the IDs and keeps one registry of names for all clients (PY_SPELL_ID, PY_LOOKUP).
+TRANSLATE=TRANSLATE or {}
+LOCAL_SPELLS={}
+local function nameHash(s,seed)
+  local h=seed
+  for i=1,#s do h=(h*33+s:byte(i))%899981 end
+  return 100000+h
+end
+function MOCK_SPELL(name)
+  local english=TRANSLATE[name] or name
+  local id=PY_SPELL_ID and PY_SPELL_ID(english) or nameHash(english,5381)
+  LOCAL_SPELLS[id]=LOCAL_SPELLS[id] or name
+  return id
+end
+function MOCK_ITEM(name)
+  local english=TRANSLATE[name] or name
+  return PY_ITEM_ID and PY_ITEM_ID(english) or nameHash(english,7919)
+end
+function GetSpellInfo(id) return SPELL_NAMES[id] or LOCAL_SPELLS[id] or (PY_LOOKUP and id and PY_LOOKUP(id)) or nil end
+function GetTradeSkillRecipeLink(i) local n=TS_RECIPES[i]; return n and ('|cffffffff|Henchant:'..MOCK_SPELL(n)..'|h['..n..']|h|r') end
+function GetTradeSkillItemLink(i) local n=TS_RECIPES[i]; return n and ('|cffffffff|Hitem:'..MOCK_ITEM(n)..'::|h['..n..']|h|r') end
 function GetSpellCooldown() return 0,0 end
 function GetItemCooldown() return 0,0 end
 function IsPlayerSpell() return false end
@@ -144,7 +170,7 @@ function GF_TEST_saved()
     elseif type(v)=='string' then return string.format('%q',v)
     else return tostring(v) end
   end
-  return '\nGuildForgeDB = '..value(GuildForgeDB,'')..'\n'
+  return '\nGuildForgeDB = '..value(GuildForgeDB,'')..'\nGuildForgeNames = '..value(GuildForgeNames or {},'')..'\n'
 end
 -- Names in a profession's Not known in guild list, in display order.
 function GF_TEST_unknown(prof)
@@ -168,7 +194,7 @@ function GF_TEST_members()
       local recipes,profNames,recipeProfs,cooldowns=0,{},{},{}
       for prof,list in pairs(r.recipes or {}) do recipes=recipes+#list; if #list>0 then recipeProfs[#recipeProfs+1]=prof end end
       for _,p in ipairs(r.professions or {}) do profNames[#profNames+1]=p.name end
-      for name in pairs(r.cooldowns or {}) do cooldowns[#cooldowns+1]=name end
+      for k in pairs(r.cooldowns or {}) do cooldowns[#cooldowns+1]=GF_NS.cooldownLabel(k) end
       table.sort(recipeProfs); table.sort(cooldowns)
       out[who:match('^[^-]+')]={profs=#(r.professions or {}),recipes=recipes,
         profNames=table.concat(profNames,','),recipeProfs=table.concat(recipeProfs,','),cooldowns=table.concat(cooldowns,',')}
