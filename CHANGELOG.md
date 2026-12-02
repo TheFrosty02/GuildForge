@@ -13,6 +13,7 @@ All notable changes to GuildForge are listed here.
 - **Older versions are told to update.** Guildmates on 1.3.x or older can't read this version's messages: they're told it's out when they log in or sync, and they show in your minimap tooltip with their version.
 
 ### Added
+- **GuildForge speaks your language:** German, French, Spanish (Spain and Latin America), Brazilian Portuguese, Russian, Korean, and Simplified and Traditional Chinese, picked from your game's language. Buttons, tooltips, the welcome tour, settings and chat messages are translated; slash commands stay the same (`/gf sync` and so on), and the message log stays in English for bug reports. Native speakers are welcome to suggest better wording.
 - **Welcome tour** the first time GuildForge loads: how to share your professions, open the window, find a crafter and post a request, and that only guildmates who have GuildForge show up. **Show welcome** in Settings (or `/gf welcome`) shows it again.
 - **Online only**, next to Have mats: only crafters who are online, and recipes one of them (or you) can make right now.
 - **Sort: skill / A-Z**, above recipe lists: by skill level as before, or alphabetically.

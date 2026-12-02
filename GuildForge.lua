@@ -16,6 +16,19 @@ VERSION=VERSION:gsub('^v','')
 -- addon's private table, which WoW passes in second (and the tests use to look inside).
 local GF=select(2,...)
 if type(GF)~='table' then GF={} end
+-- GuildForge's own words in the player's language (Locales/); English when a phrase has no translation.
+-- {1}, {2}... in a phrase are filled from the arguments, in whatever order the translation needs them.
+local function T(text,...)
+  local s=GF.L and GF.L[text] or text
+  if select('#',...)==0 then return s end
+  local args={...}
+  return (s:gsub('{(%d)}',function(i)
+    local v=args[tonumber(i)]
+    if v==nil then return '' end
+    return tostring(v)
+  end))
+end
+GF.T=T
 -- Hidden guild addon-message channels. 1.4.0 moved to new ones and shares by ID only, so older versions and
 -- 1.4.0 can't mix data; the old channel only carries version notices (see GF.heardLegacy).
 local PREFIX='GFORGE2'          -- check-ins, roll calls, requests
@@ -60,7 +73,7 @@ local professionIcons={
   Home='Interface\\Icons\\INV_Shirt_GuildTabard_01',
   Requests='Interface\\Icons\\INV_Misc_Note_01',
 }
-local specialTabs={All='All Professions',Shopping='Shopping List',Home='Guild Home',Requests='Request Board'}
+local specialTabs={All=T('All Professions'),Shopping=T('Shopping List'),Home=T('Guild Home'),Requests=T('Request Board')}
 -- WoW: Forever runs on the modern (Midnight-era) API where many Classic globals moved into C_ namespaces.
 -- Resolve each once so the same file runs on Classic Era and Forever.
 local GetItemInfo=GetItemInfo or (C_Item and C_Item.GetItemInfo)
@@ -643,7 +656,7 @@ function GF.recipeName(prof,tok)
   local name=GF.lookupName(tok)
   if name then return name end
   local item=type(tok)=='string' and tok:match('^i(%d+)$')
-  return item and ('Item '..item) or ('Recipe '..tostring(tok))
+  return item and T('Item {1}',item) or T('Recipe {1}',tostring(tok))
 end
 -- Whether we hold a recipe's reagents: from your own scan, a guildmate's answer, or Forever's profession window.
 -- A trainer recipe alone doesn't count: Classic trainers don't list reagents by item.
@@ -1092,7 +1105,7 @@ function GF.noteVersion(who,version)
   GF.newestVersion=version
   if not GF.updateNoticeShown then
     GF.updateNoticeShown=true
-    log('GuildForge '..version..' is out ('..displayName(who)..' has it). You have '..VERSION..': update from CurseForge or your addon manager.',true)
+    log(T('GuildForge {1} is out ({2} has it). You have {3}: update from CurseForge or your addon manager.',version,displayName(who),VERSION),true)
   end
   requestUpdate()
 end
@@ -1285,7 +1298,7 @@ local function commitScan(prof,recipes,warnFiltered)
   if old and #recipes<#old then
     -- Every craft rescans the window, so say it in chat once per profession per session; the message log gets each one.
     if warnFiltered then
-      local text='Your '..GF.professionLabel(prof)..' window shows '..#recipes..' of your '..#old..' saved recipes, so GuildForge kept the saved list. A filter in the profession window (like Have Materials) can hide recipes.'
+      local text=T('Your {1} window shows {2} of your {3} saved recipes, so GuildForge kept the saved list. A filter in the profession window (like Have Materials) can hide recipes.',GF.professionLabel(prof),#recipes,#old)
       if GF.filterWarned[prof] then if GF.note then GF.note(text) end
       else GF.filterWarned[prof]=true; log(text) end
     end
@@ -1297,7 +1310,7 @@ local function commitScan(prof,recipes,warnFiltered)
     GF.recipeNews(key(),prof,old,recipes)
     record.recipes[prof]=recipes
     GF.shareChange(prof,old,recipes)
-    log('Scanned '..#recipes..' '..GF.professionLabel(prof)..' recipes; sharing '..(old and 'the change' or 'them')..' with the guild.')
+    log(T(old and 'Scanned {1} {2} recipes; sharing the change with the guild.' or 'Scanned {1} {2} recipes; sharing them with the guild.',#recipes,GF.professionLabel(prof)))
   end
   requestUpdate()
 end
@@ -1323,14 +1336,14 @@ function GF.noteWindowSkill(prof,rank,maximum)
   if listed and not stored[prof] then return end
   if GF.learnProfessionName(prof,rank,maximum) then
     stored[prof]=nil
-    if not listed then log('Your skill list names '..GF.professionLabel(prof)..' differently; learned it, now sharing your '..GF.professionLabel(prof)..' skill.') end
+    if not listed then log(T('Your skill list names {1} differently; learned it, now sharing your {1} skill.',GF.professionLabel(prof))) end
   elseif rank and maximum and maximum>0 then
     -- Two unknown skills have the same numbers (a maxed profession matches languages and maxed weapon skills),
     -- so the name can't be learned. The window's own skill is right: share that, updated whenever it opens.
     local s=stored[prof]
     if s and s.rank==rank and s.max==maximum then return end
     stored[prof]={rank=rank,max=maximum,unknown=GF.unknownSkillCount()}
-    if not listed then log('Your skill list names '..GF.professionLabel(prof)..' differently; sharing the skill its window shows.') end
+    if not listed then log(T('Your skill list names {1} differently; sharing the skill its window shows.',GF.professionLabel(prof))) end
   else
     return
   end
@@ -1518,7 +1531,7 @@ function GF.scanTrainer()
       end
     end
   end
-  if added>0 then log('Catalogued '..added..' trainer recipes; sharing with the guild.'); sendSummary(); requestUpdate() end
+  if added>0 then log(T('Catalogued {1} trainer recipes; sharing with the guild.',added)); sendSummary(); requestUpdate() end
 end
 local scanScheduled=false
 -- /gf scan: run with a profession window open to see what each scanner reads from it.
@@ -1597,22 +1610,22 @@ local function doSync()
   save()
   if checkCooldowns() then queueCooldowns() end
   rollCall(true); requestUpdate()
-  log('Guild sync request sent.')
+  log(T('Guild sync request sent.'))
 end
 function GF.doPush()
   save(); fullQueuedAt={}; catalogQueuedAt={}; GF.shareAllRecipes(true); checkCooldowns(); queueCooldowns()
   for prof in pairs(craftable) do GF.queueCatalog(prof) end
-  log('Sharing all of your recipes with the guild ('..GF.queuedCount()..' messages queued).',true)
+  log(T('Sharing all of your recipes with the guild ({1} messages queued).',GF.queuedCount()),true)
 end
 function GF.doRefresh()
   save(); announce(true); scanRecipes(); checkCooldowns(); requestUpdate()
-  log('Local professions refreshed and shared.')
+  log(T('Local professions refreshed and shared.'))
 end
 -- The window's Sync button: rescan and share your own professions, then ask the guild what changed.
 function GF.syncNow()
   save(); scanRecipes(); if checkCooldowns() then queueCooldowns() end
   rollCall(true); requestUpdate()
-  log('Your professions shared; guild sync request sent.')
+  log(T('Your professions shared; guild sync request sent.'))
 end
 
 -- Guild roster: who is online, when offline members were last seen, and who runs GuildForge.
@@ -1735,8 +1748,8 @@ function GF.debugReport()
 end
 function GF.versionLabel(id)
   local version=addonVersions[id]
-  if version==nil then return 'version unknown' end
-  if version=='' then return 'older version' end
+  if version==nil then return T('version unknown') end
+  if version=='' then return T('older version') end
   return 'v'..version
 end
 -- Names of guildmates online with GuildForge (you first); withVersions appends each one's version.
@@ -1750,7 +1763,7 @@ local function activeUsers(withVersions)
     end
   end
   table.sort(list)
-  table.insert(list,1,(playerName() or 'You')..(withVersions and ('  |cff909090v'..VERSION..'|r') or ''))
+  table.insert(list,1,(playerName() or T('You'))..(withVersions and ('  |cff909090v'..VERSION..'|r') or ''))
   return list
 end
 function GF.markSeen(who)
@@ -1833,21 +1846,21 @@ function GF.recipeNews(who,prof,old,new)
   end
 end
 function GF.whoText(who)
-  if who==key() then return '|cff40ff40You|r' end
+  if who==key() then return '|cff40ff40'..T('You')..'|r' end
   return '|cffffffff'..displayName(who)..'|r'
 end
 function GF.newsText(e)
   local who=GF.whoText(e.who)
   local prof=GF.professionLabel(e.prof)
-  if e.kind=='skill' then return who..' reached |cffffd100'..e.value..'|r '..prof end
-  if e.kind=='took' then return who..' took up '..prof end
+  if e.kind=='skill' then return T('{1} reached {2} {3}',who,'|cffffd100'..e.value..'|r',prof) end
+  if e.kind=='took' then return T('{1} took up {2}',who,prof) end
   if e.kind=='learned' then
     local info=e.r and recipeInfo and recipeInfo[e.prof] and recipeInfo[e.prof][e.r]
-    return who..' learned '..GF.recipeLabel(GF.recipeName(e.prof,e.r),info)..(e.first and '  |cffff9933first in the guild|r' or '')
+    return T('{1} learned {2}',who,GF.recipeLabel(GF.recipeName(e.prof,e.r),info))..(e.first and ('  |cffff9933'..T('first in the guild')..'|r') or '')
   end
-  if e.kind=='learnedMany' then return who..' learned '..e.value..' '..prof..' recipes' end
+  if e.kind=='learnedMany' then return T('{1} learned {2} {3} recipes',who,e.value,prof) end
   if e.kind=='filled' then
-    return who..' made '..((e.value or 1)>1 and (e.value..'× ') or '')..'|cffffd100'..GF.recipeName(e.prof,e.r)..'|r for '..GF.whoText(e.other)
+    return T('{1} made {2} for {3}',who,((e.value or 1)>1 and (e.value..'× ') or '')..'|cffffd100'..GF.recipeName(e.prof,e.r)..'|r',GF.whoText(e.other))
   end
   return who
 end
@@ -1904,9 +1917,9 @@ end
 function GF.isOnline(who) return who==key() or guildOnline[nameId(who)]==true end
 function GF.postRequest(prof,tok,qty,note)
   local board=GF.requestBoard()
-  if not board or not craftable[prof] or type(tok)~='string' then log('Requests need a guild.',true); return nil end
+  if not board or not craftable[prof] or type(tok)~='string' then log(T('Requests need a guild.'),true); return nil end
   if #GF.requestsOf(key())>=GF.REQUEST_MAX then
-    log('You can have '..GF.REQUEST_MAX..' open requests. Mark one done or cancel it first.',true)
+    log(T('You can have {1} open requests. Mark one done or cancel it first.',GF.REQUEST_MAX),true)
     return nil
   end
   GuildForgeDB.requestSeq=(GuildForgeDB.requestSeq or 0)+1
@@ -1916,7 +1929,7 @@ function GF.postRequest(prof,tok,qty,note)
   board[key()]=board[key()] or {}
   board[key()][r.id]=r
   GF.sendRequest(r)
-  log('Posted '..r.qty..'× '..GF.requestName(r)..' on the request board.',true)
+  log(T('Posted {1}× {2} on the request board.',r.qty,GF.requestName(r)),true)
   requestUpdate()
   return r
 end
@@ -1937,7 +1950,7 @@ function GF.takeRequest(r,giveBack)
     if r.takenBy or not GF.isOnline(r.who) then return end
     r.takenBy=key()
     if SendChat then
-      SendChat('[GuildForge] I can make '..r.qty..'× '..GF.requestName(r)..' for you (from the request board).','WHISPER',nil,displayName(r.who))
+      SendChat('[GuildForge] '..T('I can make {1}× {2} for you (from the request board).',r.qty,GF.requestName(r)),'WHISPER',nil,displayName(r.who))
     end
   end
   addonSend('Y|'..key()..'|'..r.who..'~'..GF.enc(r.id)..(giveBack and '~0' or ''))
@@ -1982,7 +1995,7 @@ function GF.receiveRequest(action,who,extra)
       if r.takenBy==who then r.takenBy=nil end
     elseif not r.takenBy then
       r.takenBy=who
-      if poster==key() then log(displayName(who)..' will make your '..GF.requestName(r)..'.',true) end
+      if poster==key() then log(T('{1} will make your {2}.',displayName(who),GF.requestName(r)),true) end
     end
     -- The poster settles who has it when two crafters answer at once.
     if poster==key() then GF.sendRequest(r) end
@@ -1992,7 +2005,7 @@ end
 function GF.announceRequest(who,r)
   if r.fresh and not r.takenBy and GF.canMakeRequest(r) then
     r.fresh=nil
-    log(displayName(who)..' needs '..r.qty..'× '..GF.requestName(r)..', which you can make. See Requests in GuildForge.')
+    log(T('{1} needs {2}× {3}, which you can make. See Requests in GuildForge.',displayName(who),r.qty,GF.requestName(r)))
   end
 end
 -- Everyone's open requests (current guild members only), oldest first, filtered by a search term.
@@ -2021,26 +2034,26 @@ end
 
 -- Display helpers
 function GF.agoText(age)
-  if age<60 then return 'just now' end
-  if age<3600 then return math.floor(age/60)..'m ago' end
-  if age<86400 then return math.floor(age/3600)..'h ago' end
-  return math.floor(age/86400)..'d ago'
+  if age<60 then return T('just now') end
+  if age<3600 then return T('{1}m ago',math.floor(age/60)) end
+  if age<86400 then return T('{1}h ago',math.floor(age/3600)) end
+  return T('{1}d ago',math.floor(age/86400))
 end
 function GF.updatedLabel(timestamp)
-  if not timestamp or timestamp<=0 then return 'unknown' end
+  if not timestamp or timestamp<=0 then return T('unknown') end
   return GF.agoText(math.max(0,now()-timestamp))
 end
 function GF.durationText(seconds)
   seconds=math.max(0,math.floor(seconds))
-  if seconds>=86400 then return math.floor(seconds/86400)..'d '..math.floor((seconds%86400)/3600)..'h' end
-  if seconds>=3600 then return math.floor(seconds/3600)..'h '..math.floor((seconds%3600)/60)..'m' end
-  return math.max(1,math.floor(seconds/60))..'m'
+  if seconds>=86400 then return T('{1}d {2}h',math.floor(seconds/86400),math.floor((seconds%86400)/3600)) end
+  if seconds>=3600 then return T('{1}h {2}m',math.floor(seconds/3600),math.floor((seconds%3600)/60)) end
+  return T('{1}m',math.max(1,math.floor(seconds/60)))
 end
 function GF.availabilityText(c)
-  if c.online then return '|cff40ff40Online|r' end
+  if c.online then return '|cff40ff40'..T('Online')..'|r' end
   local ago=guildLastSeen[c.id]
-  if ago then return '|cffa0a0a0Seen '..(ago<3600 and 'within 1h' or GF.agoText(ago))..'|r' end
-  return '|cff808080Offline|r'
+  if ago then return '|cffa0a0a0'..T('Seen {1}',ago<3600 and T('within 1h') or GF.agoText(ago))..'|r' end
+  return '|cff808080'..T('Offline')..'|r'
 end
 function GF.setDot(texture,online)
   if online then texture:SetVertexColor(.2,1,.2) else texture:SetVertexColor(.4,.4,.4) end
@@ -2086,7 +2099,7 @@ local function reagentName(r)
     local name=GetItemInfo(r.id)
     if name then return name end
   end
-  return r.name or (r.id and ('Item #'..r.id)) or 'Unknown reagent'
+  return r.name or (r.id and T('Item #{1}',r.id)) or T('Unknown reagent')
 end
 local function bagCount(r)
   local lookup=r.id or r.name
@@ -2132,18 +2145,18 @@ end
 -- fromBank: a guild bank craft order was just placed, so say the mats are on their way in the mail.
 function GF.requestCraft(r,target,fromBank)
   if not (target and SendChat) then return end
-  local message='[GuildForge] Hi '..target.character..'! Could you craft '..(GF.chatLinkFor(r.info and r.info.link) or r.name)..' for me?'
+  local message='[GuildForge] '..T('Hi {1}! Could you craft {2} for me?',target.character,GF.chatLinkFor(r.info and r.info.link) or r.name)
   local have={}
   for _,reagent in ipairs(r.info and r.info.reagents or {}) do
     local bags=bagCount(reagent)
     local need=reagent.n or 1
     if bags>0 then have[#have+1]=math.min(bags,need)..'/'..need..' '..reagentName(reagent) end
   end
-  local tail=#have>0 and (' I have '..table.concat(have,', ')..'.') or ' Happy to bring mats or tip.'
-  if fromBank then tail=' The guild bank is mailing you the materials (GuildHold craft order).' end
-  if #message+#tail>250 then tail=fromBank and ' The guild bank is mailing you the mats.' or ' I have some of the mats.' end
+  local tail=' '..(#have>0 and T('I have {1}.',table.concat(have,', ')) or T('Happy to bring mats or tip.'))
+  if fromBank then tail=' '..T('The guild bank is mailing you the materials (GuildHold craft order).') end
+  if #message+#tail>250 then tail=' '..(fromBank and T('The guild bank is mailing you the mats.') or T('I have some of the mats.')) end
   SendChat(message..tail,'WHISPER',nil,target.character)
-  log('Whispered '..target.character..' about '..r.name..'.',true)
+  log(T('Whispered {1} about {2}.',target.character,r.name),true)
 end
 
 -- GuildHold (optional addon, folder GuildBankToons): shows guild bank stock and asks the bank for missing materials.
@@ -2202,11 +2215,11 @@ function GF.bankRequest(items,note,mailTo)
   local api=GF.bankAPI()
   if not (api and items) then return 0 end
   local ok,ids,short,reason=pcall(api.Request,items,note,mailTo)
-  if not ok then log('The guild bank request failed: '..tostring(ids),true); return 0 end
+  if not ok then log(T('The guild bank request failed: {1}',tostring(ids)),true); return 0 end
   local made=type(ids)=='table' and #ids or 0
   short=type(short)=='table' and short or {}
   if made==0 then
-    log('No guild bank request made'..(reason and (': '..tostring(reason)) or '.'),true)
+    log(reason and T('No guild bank request made: {1}',tostring(reason)) or T('No guild bank request made.'),true)
     return 0
   end
   local got={}
@@ -2214,9 +2227,9 @@ function GF.bankRequest(items,note,mailTo)
     local left=count-(tonumber(short[id]) or 0)
     if left>0 then got[id]=left end
   end
-  log('Asked the guild bank for '..GF.itemCounts(got)..' ('..note..')'..(mailTo and (', mailed to '..mailTo) or '')
-    ..'. '..made..' request'..(made==1 and '' or 's')..' waiting for approval.',true)
-  if next(short) then log('The guild bank couldn\'t cover: '..GF.itemCounts(short)..'.',true) end
+  log((mailTo and T('Asked the guild bank for {1} ({2}), mailed to {3}.',GF.itemCounts(got),note,mailTo) or T('Asked the guild bank for {1} ({2}).',GF.itemCounts(got),note))
+    ..' '..(made==1 and T('1 request waiting for approval.') or T('{1} requests waiting for approval.',made)),true)
+  if next(short) then log(T("The guild bank couldn't cover: {1}.",GF.itemCounts(short)),true) end
   return made
 end
 -- Craft order: the bank mails the missing mats to the crafter, then the crafter gets the usual whisper.
@@ -2316,7 +2329,7 @@ function GF.addTooltipLines(tooltip,id)
   local need=(GF.shoppingNeeds())[id]
   if not (crafters or usedIn or need) then return end
   tooltip:AddLine(' ')
-  if crafters then tooltip:AddLine('|cffe7c483GuildForge:|r crafted by '..GF.shortList(crafters,4),.85,.85,.85,true) end
+  if crafters then tooltip:AddLine('|cffe7c483GuildForge:|r '..T('crafted by {1}',GF.shortList(crafters,4)),.85,.85,.85,true) end
   if usedIn then
     local names,seen={},{}
     for _,u in ipairs(usedIn) do
@@ -2324,14 +2337,14 @@ function GF.addTooltipLines(tooltip,id)
       if not seen[n] then seen[n]=true; names[#names+1]=n end
     end
     table.sort(names)
-    tooltip:AddLine('|cffe7c483GuildForge:|r used in '..GF.shortList(names,3),.85,.85,.85,true)
+    tooltip:AddLine('|cffe7c483GuildForge:|r '..T('used in {1}',GF.shortList(names,3)),.85,.85,.85,true)
   end
   if need then
     local bags=GetItemCount and GetItemCount(id) or 0
     if bags<need.need then
-      tooltip:AddLine('|cffe7c483GuildForge:|r need '..(need.need-bags)..' more for your shopping list ('..bags..'/'..need.need..')',1,.4,.4)
+      tooltip:AddLine('|cffe7c483GuildForge:|r '..T('need {1} more for your shopping list ({2}/{3})',need.need-bags,bags,need.need),1,.4,.4)
     else
-      tooltip:AddLine('|cffe7c483GuildForge:|r enough for your shopping list ('..bags..'/'..need.need..')',.4,1,.4)
+      tooltip:AddLine('|cffe7c483GuildForge:|r '..T('enough for your shopping list ({1}/{2})',bags,need.need),.4,1,.4)
     end
   end
 end
@@ -2560,6 +2573,19 @@ local function smallButton(parent,label,width)
   b:SetSize(width,20); b:SetText(label)
   return b
 end
+-- Widen a button whose label runs longer in this language than in English; never narrower than its usual width.
+GF.buttonWidths={}
+function GF.fitButton(b,width)
+  local base=GF.buttonWidths[b] or width or b:GetWidth()
+  GF.buttonWidths[b]=base
+  local fs=b.GetFontString and b:GetFontString()
+  local w=fs and fs.GetStringWidth and fs:GetStringWidth()
+  if type(w)=='number' and type(base)=='number' then b:SetWidth(math.max(base,math.ceil(w)+24)) end
+end
+-- A hint beside a settings button wraps before the panel's edge instead of running off it.
+function GF.hintBeside(hint,panel)
+  hint:SetPoint('RIGHT',panel,'RIGHT',-18,0); hint:SetJustifyH('LEFT')
+end
 function GF.iconSlot(b,size)
   b.iconBorder=b:CreateTexture(nil,'BORDER'); b.iconBorder:SetSize(size+2,size+2); b.iconBorder:SetColorTexture(0,0,0,.8)
   b.icon=b:CreateTexture(nil,'ARTWORK'); b.icon:SetSize(size,size); b.icon:SetPoint('CENTER',b.iconBorder,'CENTER'); b.icon:SetTexCoord(.07,.93,.07,.93)
@@ -2646,15 +2672,15 @@ end
 -- A guild bank button: greyed out with the reason when there's nothing to ask for, the request in its
 -- tooltip otherwise. Disabled buttons only show tooltips with motion scripts on.
 function GF.setBankButton(b,label,items,why,onClick)
-  b:SetText(label); b:Show()
+  b:SetText(label); b:Show(); GF.fitButton(b)
   if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end
-  if not why and not GF.bankHasAny(items) then why='The guild bank has none of these right now' end
+  if not why and not GF.bankHasAny(items) then why=T('The guild bank has none of these right now') end
   if why then b:Disable() else b:Enable() end
   b:SetScript('OnClick',function() releaseSearchFocus(); if not why then onClick() end end)
   b:SetScript('OnEnter',function(self)
     GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
     GameTooltip:AddLine(label,1,.82,0)
-    if why then GameTooltip:AddLine(why,1,.5,.3,true) else GameTooltip:AddLine('Asks for '..GF.itemCounts(items),.8,.8,.8,true) end
+    if why then GameTooltip:AddLine(why,1,.5,.3,true) else GameTooltip:AddLine(T('Asks for {1}',GF.itemCounts(items)),.8,.8,.8,true) end
     GameTooltip:Show()
   end)
   b:SetScript('OnLeave',GameTooltip_Hide)
@@ -2663,7 +2689,7 @@ end
 function GF.bankText(reagent)
   local n=GF.bankCount(reagent)
   if not n then return '' end
-  return '  '..(n>0 and '|cffe7c483' or '|cff808080')..'Guild bank: '..n..'|r'
+  return '  '..(n>0 and '|cffe7c483' or '|cff808080')..T('Guild bank: {1}',n)..'|r'
 end
 factories.shopItem=function()
   local b=CreateFrame('Button',nil,scrollContent)
@@ -2741,24 +2767,24 @@ function GF.toggleTexture(open)
 end
 function GF.showCrafterTooltip(owner,prof,c)
   GameTooltip:SetOwner(owner,'ANCHOR_RIGHT')
-  GameTooltip:AddLine(c.character..(c.isMe and ' (You)' or ''),1,.82,0)
+  GameTooltip:AddLine(c.character..(c.isMe and (' ('..T('You')..')') or ''),1,.82,0)
   local label=GF.professionLabel(prof)
-  GameTooltip:AddLine(c.max>0 and (label..'  '..c.rank..' / '..c.max..'  ('..GF.rankTitle(c.max)..')') or (label..'  skill not shared'),1,1,1)
-  GameTooltip:AddLine(c.recipeCount..' recipes shared',.8,.8,.8)
+  GameTooltip:AddLine(c.max>0 and (label..'  '..c.rank..' / '..c.max..'  ('..GF.rankTitle(c.max)..')') or (label..'  '..T('skill not shared')),1,1,1)
+  GameTooltip:AddLine(T('{1} recipes shared',c.recipeCount),.8,.8,.8)
   GameTooltip:AddLine(GF.availabilityText(c),1,1,1)
   local record=db and db[c.key]
-  GameTooltip:AddLine('Data updated '..GF.updatedLabel(record and record.updated or c.updated),.6,.6,.6)
+  GameTooltip:AddLine(T('Data updated {1}',GF.updatedLabel(record and record.updated or c.updated)),.6,.6,.6)
   if c.isMe then GameTooltip:AddLine('GuildForge v'..VERSION,.6,.6,.6)
   elseif activeSeen[c.id] then GameTooltip:AddLine('GuildForge '..GF.versionLabel(c.id),.6,.6,.6) end
   GameTooltip:AddLine(' ')
-  GameTooltip:AddLine('Click to show only their recipes',.4,.8,1)
+  GameTooltip:AddLine(T('Click to show only their recipes'),.4,.8,1)
   GameTooltip:Show()
 end
 
 -- A request on the board, with the buttons that fit who's looking: the poster marks it done or cancels it,
 -- a guildmate who knows the recipe takes it, and whoever took it can whisper or give it back.
 function GF.setRowButton(b,label,enabled,tip,onClick)
-  b:SetText(label); b:Show()
+  b:SetText(label); b:Show(); GF.fitButton(b)
   if enabled then b:Enable() else b:Disable() end
   if b.SetMotionScriptsWhileDisabled then b:SetMotionScriptsWhileDisabled(true) end
   b:SetScript('OnClick',function() releaseSearchFocus(); if enabled then onClick(); update() end end)
@@ -2778,31 +2804,31 @@ function GF.addRequestRow(ctx,r)
   b.icon:SetTexture(GF.recipeIcon(r.prof,info))
   b.name:SetText((r.qty>1 and ('|cffffffff'..r.qty..'×|r ') or '')..GF.recipeLabel(shown,info))
   local state=''
-  if r.takenBy then state='  ·  |cff8fb8ff'..(r.takenBy==key() and 'you are making it' or (displayName(r.takenBy)..' is on it'))..'|r' end
-  b.info:SetText('|cffa0a0a0'..(mine and 'You' or displayName(r.who))..'  ·  '..GF.agoText(now()-r.t)..'|r'..state)
+  if r.takenBy then state='  ·  |cff8fb8ff'..(r.takenBy==key() and T('you are making it') or T('{1} is on it',displayName(r.takenBy)))..'|r' end
+  b.info:SetText('|cffa0a0a0'..(mine and T('You') or displayName(r.who))..'  ·  '..GF.agoText(now()-r.t)..'|r'..state)
   b.b2:Hide()
   if mine then
-    GF.setRowButton(b.b1,'Done',true,'You got it: take it off the board'..(r.takenBy and (' and credit '..displayName(r.takenBy)..' in guild news') or '')..'.',
+    GF.setRowButton(b.b1,T('Done'),true,r.takenBy and T('You got it: take it off the board and credit {1} in guild news.',displayName(r.takenBy)) or T('You got it: take it off the board.'),
       function() GF.closeRequest(r.id,true) end)
-    GF.setRowButton(b.b2,'Cancel',true,'Take it off the board without it being made.',function() GF.closeRequest(r.id,false) end)
+    GF.setRowButton(b.b2,T('Cancel'),true,T('Take it off the board without it being made.'),function() GF.closeRequest(r.id,false) end)
   elseif r.takenBy==key() then
-    GF.setRowButton(b.b1,'Whisper',online and ChatFrame_SendTell~=nil,online and 'Start a whisper to '..displayName(r.who)..'.' or displayName(r.who)..' is offline.',
+    GF.setRowButton(b.b1,T('Whisper'),online and ChatFrame_SendTell~=nil,online and T('Start a whisper to {1}.',displayName(r.who)) or T('{1} is offline.',displayName(r.who)),
       function() ChatFrame_SendTell(displayName(r.who)) end)
-    GF.setRowButton(b.b2,'Give back',true,'Let someone else take it.',function() GF.takeRequest(r,true) end)
+    GF.setRowButton(b.b2,T('Give back'),true,T('Let someone else take it.'),function() GF.takeRequest(r,true) end)
   elseif r.takenBy then
-    GF.setRowButton(b.b1,'Taken',false,displayName(r.takenBy)..' is making this.',nil)
+    GF.setRowButton(b.b1,T('Taken'),false,T('{1} is making this.',displayName(r.takenBy)),nil)
   else
     local knows=GF.canMakeRequest(r)
-    local why=not knows and "You don't know this recipe." or (not online and displayName(r.who)..' is offline; take it when they are on.')
-    GF.setRowButton(b.b1,"I'll make it",not why,why or ('Tell '..displayName(r.who).." you'll make it (whispers them) and mark it taken for the guild."),
+    local why=not knows and T("You don't know this recipe.") or (not online and T('{1} is offline; take it when they are on.',displayName(r.who)))
+    GF.setRowButton(b.b1,T("I'll make it"),not why,why or T("Tell {1} you'll make it (whispers them) and mark it taken for the guild.",displayName(r.who)),
       function() GF.takeRequest(r) end)
   end
   b:SetScript('OnEnter',function(self)
     if not GF.showLinkTooltip(self,info and info.link) then GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(shown,1,.82,0) end
     GameTooltip:AddLine(' ')
-    GameTooltip:AddLine((mine and 'You' or displayName(r.who))..' asked for '..r.qty..' ('..GF.professionLabel(r.prof)..'), '..GF.agoText(now()-r.t),1,1,1)
+    GameTooltip:AddLine(T('{1} asked for {2} ({3}), {4}',mine and T('You') or displayName(r.who),r.qty,GF.professionLabel(r.prof),GF.agoText(now()-r.t)),1,1,1)
     if r.note then GameTooltip:AddLine('"'..r.note..'"',.9,.85,.6,true) end
-    GameTooltip:AddLine('Requests close after '..GF.REQUEST_DAYS..' days.',.6,.6,.6)
+    GameTooltip:AddLine(T('Requests close after {1} days.',GF.REQUEST_DAYS),.6,.6,.6)
     GameTooltip:Show()
   end)
   b:SetScript('OnLeave',GameTooltip_Hide)
@@ -2827,13 +2853,13 @@ function GF.drawRequests(ctx)
       for _,r in ipairs(list) do GF.addRequestRow(ctx,r) end
     end
   end
-  group('req|can','You can make',canMake)
-  group('req|making',"You're making",making)
-  group('req|mine','Your requests',mine,'Expand any recipe and click |cffffd100Request|r to ask the guild for it. Guildmates who can make it see it here and in chat.')
-  group('req|rest','Other requests',rest)
+  group('req|can',T('You can make'),canMake)
+  group('req|making',T("You're making"),making)
+  group('req|mine',T('Your requests'),mine,T('Expand any recipe and click {1} to ask the guild for it. Guildmates who can make it see it here and in chat.','|cffffd100'..T('Request')..'|r'))
+  group('req|rest',T('Other requests'),rest)
   headerIcon:SetTexture(professionIcons.Requests)
-  headerTitle:SetText('Request Board')
-  headerSub:SetText((#canMake+#making+#mine+#rest)..' open  ·  |cff40ff40'..#canMake..' you can make|r  ·  requests close after '..GF.REQUEST_DAYS..' days')
+  headerTitle:SetText(T('Request Board'))
+  headerSub:SetText(T('{1} open',#canMake+#making+#mine+#rest)..'  ·  |cff40ff40'..T('{1} you can make',#canMake)..'|r  ·  '..T('requests close after {1} days',GF.REQUEST_DAYS))
 end
 -- Guildmates online with GuildForge, you first, with their professions.
 function GF.onlineMembers()
@@ -2859,7 +2885,7 @@ function GF.addLinkCard(ctx,tab,label,info)
 end
 -- Cooking, First Aid and Fishing are left out of Home's online list to keep it short.
 GF.SECONDARY={Cooking=true,['First Aid']=true,Fishing=true}
-function GF.countText(shown,total) return shown==total and tostring(total) or (shown..' of '..total) end
+function GF.countText(shown,total) return shown==total and tostring(total) or T('{1} of {2}',shown,total) end
 function GF.drawHome(ctx)
   local requests=GF.allRequests()
   local canMake,open,mineOpen={},0,0
@@ -2872,16 +2898,16 @@ function GF.drawHome(ctx)
   local _,order=GF.shoppingNeeds()
   local missing=0
   for _,n in ipairs(order) do if bagCount(n.reagent)<n.need then missing=missing+1 end end
-  GF.addLinkCard(ctx,'Requests','Request Board',open..' open'..(#canMake>0 and ('  |cffa0a0a0·|r  |cff40ff40'..#canMake..' you can make|r') or '')..
-    (mineOpen>0 and ('  |cffa0a0a0·|r  '..mineOpen..' yours') or ''))
-  GF.addLinkCard(ctx,'Shopping','Shopping List',#entries==0 and '|cffa0a0a0empty|r' or
-    (#entries..' recipes  |cffa0a0a0·|r  '..(missing>0 and ('|cffff5a5a'..missing..' materials still needed|r') or '|cff40ff40all gathered|r')))
-  if #canMake>0 and ctx.addSection('home|canmake','Requests you can make',tostring(#canMake)) then
+  GF.addLinkCard(ctx,'Requests',T('Request Board'),T('{1} open',open)..(#canMake>0 and ('  |cffa0a0a0·|r  |cff40ff40'..T('{1} you can make',#canMake)..'|r') or '')..
+    (mineOpen>0 and ('  |cffa0a0a0·|r  '..T('{1} yours',mineOpen)) or ''))
+  GF.addLinkCard(ctx,'Shopping',T('Shopping List'),#entries==0 and ('|cffa0a0a0'..T('empty')..'|r') or
+    (T('{1} recipes',#entries)..'  |cffa0a0a0·|r  '..(missing>0 and ('|cffff5a5a'..T('{1} materials still needed',missing)..'|r') or ('|cff40ff40'..T('all gathered')..'|r'))))
+  if #canMake>0 and ctx.addSection('home|canmake',T('Requests you can make'),tostring(#canMake)) then
     for i=1,math.min(5,#canMake) do GF.addRequestRow(ctx,canMake[i]) end
-    if #canMake>5 then ctx.addNote('|cffa0a0a0and '..(#canMake-5)..' more on the Request Board|r',16) end
+    if #canMake>5 then ctx.addNote('|cffa0a0a0'..T('and {1} more on the Request Board',#canMake-5)..'|r',16) end
   end
   local online=GF.onlineMembers()
-  if ctx.addSection('home|online','Online with GuildForge',tostring(#online)) then
+  if ctx.addSection('home|online',T('Online with GuildForge'),tostring(#online)) then
     for _,m in ipairs(online) do
       local b=acquire('news')
       ctx.nextStripe(b.stripe)
@@ -2894,20 +2920,20 @@ function GF.drawHome(ctx)
       end
       b.icon:SetTexture(professionIcons[first or ''] or QUESTION_ICON)
       b.text:SetText((m.isMe and '|cff40ff40' or '|cffffffff')..m.name..'|r'..(#profs>0 and ('   |cffa0a0a0'..table.concat(profs,'  ·  ')..'|r') or ''))
-      b.when:SetText(m.isMe and '|cff40ff40You|r' or '')
+      b.when:SetText(m.isMe and '|cff40ff40'..T('You')..'|r' or '')
       b:SetScript('OnEnter',nil); b:SetScript('OnLeave',nil); b:SetScript('OnClick',nil)
       ctx.place(b,20,8)
     end
   end
   local cds,ready={},0
   for _,cd in ipairs((GF.gatherCooldowns(nil,''))) do if cd.ready then ready=ready+1; cds[#cds+1]=cd end end
-  if ready>0 and ctx.addSection('home|cooldowns','Cooldowns ready',tostring(ready)) then
+  if ready>0 and ctx.addSection('home|cooldowns',T('Cooldowns ready'),tostring(ready)) then
     for _,cd in ipairs(cds) do ctx.addCooldown(cd) end
   end
   local news=GF.newsList()
-  if ctx.addSection('home|news','Guild news',#news>0 and tostring(#news) or '') then
+  if ctx.addSection('home|news',T('Guild news'),#news>0 and tostring(#news) or '') then
     if #news==0 then
-      ctx.addNote('Skill milestones, newly learned recipes and finished requests show up here as guildmates share them.',16)
+      ctx.addNote(T('Skill milestones, newly learned recipes and finished requests show up here as guildmates share them.'),16)
     end
     for i=#news,math.max(1,#news-29),-1 do
       local e=news[i]
@@ -2927,8 +2953,8 @@ function GF.drawHome(ctx)
   end
   local guild=(IsInGuild and IsInGuild()) and GetGuildInfo and GetGuildInfo('player')
   headerIcon:SetTexture(professionIcons.Home)
-  headerTitle:SetText(type(guild)=='string' and not isSecret(guild) and guild or 'Guild Home')
-  headerSub:SetText(#online..' online with GuildForge  ·  '..open..' open requests  ·  '..ready..' cooldowns ready')
+  headerTitle:SetText(type(guild)=='string' and not isSecret(guild) and guild or T('Guild Home'))
+  headerSub:SetText(T('{1} online with GuildForge',#online)..'  ·  '..T('{1} open requests',open)..'  ·  '..T('{1} cooldowns ready',ready))
 end
 
 update=function()
@@ -2982,13 +3008,13 @@ update=function()
     nextStripe(b.stripe)
     b.selected:SetShown(selectedCrafter[prof]==c.key)
     GF.setDot(b.dot,c.online)
-    b.name:SetText(c.character..(c.isMe and ' |cff40ff40(You)|r' or ''))
+    b.name:SetText(c.character..(c.isMe and ' |cff40ff40('..T('You')..')|r' or ''))
     b.bar:SetMinMaxValues(0,math.max(1,c.max))
     b.bar:SetValue(c.rank)
     b.bar:SetStatusBarColor(GF.rankColor(c.rank))
     -- Recipes without a skill: the crafter's addon didn't recognize the profession (older version, other language).
     b.bar.text:SetText(c.max>0 and (c.rank..' / '..c.max) or '?')
-    b.recipes:SetText(c.recipeCount>0 and ('|cffffd100'..c.recipeCount..'|r recipes') or '|cff808080no recipes|r')
+    b.recipes:SetText(c.recipeCount>0 and T('{1} recipes','|cffffd100'..c.recipeCount..'|r') or ('|cff808080'..T('no recipes')..'|r'))
     b.seen:SetText(c.online and '' or GF.availabilityText(c))
     b:SetScript('OnClick',function()
       releaseSearchFocus()
@@ -3004,13 +3030,13 @@ update=function()
     nextStripe(b.stripe)
     GF.setDot(b.dot,cd.online)
     b.icon:SetTexture(professionIcons[cd.prof] or QUESTION_ICON)
-    b.text:SetText(cd.character..(cd.isMe and ' |cff40ff40(You)|r' or '')..'  |cffa0a0a0-|r  |cffffd100'..GF.cooldownLabel(cd.name)..'|r')
-    b.status:SetText(cd.ready and '|cff40ff40Ready|r' or ('|cffffb040Ready in '..GF.durationText(cd.readyAt-now())..'|r'))
+    b.text:SetText(cd.character..(cd.isMe and ' |cff40ff40('..T('You')..')|r' or '')..'  |cffa0a0a0-|r  |cffffd100'..GF.cooldownLabel(cd.name)..'|r')
+    b.status:SetText(cd.ready and ('|cff40ff40'..T('Ready')..'|r') or ('|cffffb040'..T('Ready in {1}',GF.durationText(cd.readyAt-now()))..'|r'))
     b:SetScript('OnEnter',function(self)
       GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
       GameTooltip:AddLine(GF.cooldownLabel(cd.name),1,.82,0)
       GameTooltip:AddLine(cd.character..'  ('..GF.professionLabel(cd.prof)..')',1,1,1)
-      GameTooltip:AddLine('Reported '..GF.updatedLabel(cd.updated),.6,.6,.6)
+      GameTooltip:AddLine(T('Reported {1}',GF.updatedLabel(cd.updated)),.6,.6,.6)
       GameTooltip:Show()
     end)
     b:SetScript('OnLeave',GameTooltip_Hide)
@@ -3020,7 +3046,7 @@ update=function()
   local function addCooldownSection(id,prof)
     local list,ready=GF.gatherCooldowns(prof,term)
     if #list==0 then return end
-    if addSection(id,'Cooldowns',ready..' of '..#list..' ready') then
+    if addSection(id,T('Cooldowns'),T('{1} of {2} ready',ready,#list)) then
       for _,cd in ipairs(list) do addCooldown(cd) end
     end
   end
@@ -3032,8 +3058,8 @@ update=function()
     b.selected:Hide()
     b.icon:SetTexture(GF.recipeIcon(prof,r.info))
     b.name:SetText(GF.recipeLabel(r.name,r.info))
-    local level=info.req and ('Req '..info.req..'  ·  ') or (info.gray and ('Gray at '..info.gray..'  ·  ')) or ''
-    b.crafters:SetText('|cff808080'..level..(info.source or 'Trainer')..'|r')
+    local level=info.req and (T('Req {1}',info.req)..'  ·  ') or (info.gray and (T('Gray at {1}',info.gray)..'  ·  ')) or ''
+    b.crafters:SetText('|cff808080'..level..T(info.source or 'Trainer')..'|r')
     b.mats:SetText('')
     b:SetScript('OnClick',function()
       releaseSearchFocus()
@@ -3045,8 +3071,8 @@ update=function()
         GameTooltip:AddLine(r.name,1,.82,0)
       end
       GameTooltip:AddLine(' ')
-      GameTooltip:AddLine('Nobody in the guild knows this yet',1,.5,.3)
-      if info.req then GameTooltip:AddLine('Learn it from a trainer at skill '..info.req,.8,.8,.8) end
+      GameTooltip:AddLine(T('Nobody in the guild knows this yet'),1,.5,.3)
+      if info.req then GameTooltip:AddLine(T('Learn it from a trainer at skill {1}',info.req),.8,.8,.8) end
       GameTooltip:Show()
     end)
     b:SetScript('OnLeave',GameTooltip_Hide)
@@ -3064,15 +3090,15 @@ update=function()
       local names={}
       for i=1,math.min(2,#r.crafters) do
         local c=r.crafters[i]
-        names[#names+1]=c.isMe and '|cff40ff40You|r' or (c.online and ('|cffffffff'..c.character..'|r') or c.character)
+        names[#names+1]=c.isMe and '|cff40ff40'..T('You')..'|r' or (c.online and ('|cffffffff'..c.character..'|r') or c.character)
       end
       local more=#r.crafters>2 and (' +'..(#r.crafters-2)) or ''
       b.crafters:SetText('|cffa0a0a0'..table.concat(names,', ')..more..'|r')
     else
       local info=r.info or {}
-      b.crafters:SetText('|cff808080'..(info.req and ('Req '..info.req..'  ·  ') or '')..(info.source or 'Nobody yet')..'|r')
+      b.crafters:SetText('|cff808080'..(info.req and (T('Req {1}',info.req)..'  ·  ') or '')..T(info.source or 'Nobody yet')..'|r')
     end
-    b.mats:SetText((r.times or 0)>0 and ('|cff40ff40Mats ready'..(r.times>1 and (' x'..r.times) or '')..'|r') or '')
+    b.mats:SetText((r.times or 0)>0 and ('|cff40ff40'..T('Mats ready')..(r.times>1 and (' x'..r.times) or '')..'|r') or '')
     b:SetScript('OnClick',function()
       releaseSearchFocus()
       if IsModifiedClick and IsModifiedClick('CHATLINK') then insertChatLink(r.info and r.info.link); return end
@@ -3086,11 +3112,11 @@ update=function()
       end
       GameTooltip:AddLine(' ')
       if #r.crafters>0 then
-        GameTooltip:AddLine('Crafted by '..#r.crafters..' guildmate'..(#r.crafters==1 and '' or 's'),.4,.8,1)
+        GameTooltip:AddLine(#r.crafters==1 and T('Crafted by 1 guildmate') or T('Crafted by {1} guildmates',#r.crafters),.4,.8,1)
       else
-        GameTooltip:AddLine('Nobody in the guild has shared this recipe yet',1,.5,.3)
+        GameTooltip:AddLine(T('Nobody in the guild has shared this recipe yet'),1,.5,.3)
       end
-      GameTooltip:AddLine('Click for reagents, Shift-click to link',.6,.6,.6)
+      GameTooltip:AddLine(T('Click for reagents, Shift-click to link'),.6,.6,.6)
       GameTooltip:Show()
     end)
     b:SetScript('OnLeave',GameTooltip_Hide)
@@ -3105,7 +3131,7 @@ update=function()
         local bags,bank=bagCount(reagent)
         local need=reagent.n or 1
         local color=bags>=need and '|cff40ff40' or '|cffff5a5a'
-        rb.count:SetText(color..bags..' / '..need..'|r'..(bank>0 and ('  |cff8fb8ff(+'..bank..' in bank)|r') or '')..GF.bankText(reagent))
+        rb.count:SetText(color..bags..' / '..need..'|r'..(bank>0 and ('  |cff8fb8ff('..T('+{1} in bank',bank)..')|r') or '')..GF.bankText(reagent))
         rb:SetScript('OnEnter',function(self)
           if reagent.id then
             GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:SetHyperlink('item:'..reagent.id); GameTooltip:Show()
@@ -3118,53 +3144,53 @@ update=function()
         place(rb,19,56)
       end
     else
-      addNote('|cff808080Reagents not received yet. They arrive from a crafter who knows this recipe the next time one is online.|r',56)
+      addNote('|cff808080'..T('Reagents not received yet. They arrive from a crafter who knows this recipe the next time one is online.')..'|r',56)
     end
     if #r.crafters>0 then
       local list={}
       for _,c in ipairs(r.crafters) do
-        list[#list+1]=(c.isMe and '|cff40ff40You|r' or (c.online and ('|cffffffff'..c.character..'|r') or ('|cff909090'..c.character..'|r')))..' |cff808080('..c.rank..')|r'
+        list[#list+1]=(c.isMe and '|cff40ff40'..T('You')..'|r' or (c.online and ('|cffffffff'..c.character..'|r') or ('|cff909090'..c.character..'|r')))..' |cff808080('..c.rank..')|r'
       end
-      addNote('|cffffd100Crafted by:|r '..table.concat(list,', '),56)
+      addNote('|cffffd100'..T('Crafted by:')..'|r '..table.concat(list,', '),56)
     end
     local a=acquire('actions')
     local target=GF.craftTarget(r)
     if target then
-      a.b1:SetText('Ask '..target.character); a.b1:Enable()
+      a.b1:SetText(T('Ask {1}',target.character)); a.b1:Enable(); GF.fitButton(a.b1)
     else
-      a.b1:SetText(r.mine and 'You know this' or (#r.crafters>0 and 'No crafter online' or 'No crafter yet')); a.b1:Disable()
+      a.b1:SetText(r.mine and T('You know this') or (#r.crafters>0 and T('No crafter online') or T('No crafter yet'))); a.b1:Disable(); GF.fitButton(a.b1)
     end
     a.b1:SetScript('OnClick',function() releaseSearchFocus(); GF.requestCraft(r,target) end)
-    a.b2:SetText('Add to list'); a.b2:Enable(); a.b2:Show()
+    a.b2:SetText(T('Add to list')); a.b2:Enable(); a.b2:Show(); GF.fitButton(a.b2)
     a.b2:SetScript('OnClick',function() releaseSearchFocus(); changeShopping(prof,r.key,1); update() end)
     local onList=GuildForgeDB.shopping[GF.shoppingKey(prof,r.key)]
     if r.mine or not craftable[prof] then a.b3:Hide()
     else
-      a.b3:SetText('Request'); a.b3:Enable(); a.b3:Show()
+      a.b3:SetText(T('Request')); a.b3:Enable(); a.b3:Show(); GF.fitButton(a.b3)
       a.b3:SetScript('OnClick',function() releaseSearchFocus(); GF.askRequest(prof,r.key,onList or 1) end)
       a.b3:SetScript('OnEnter',function(self)
-        GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Post to the request board',1,.82,0)
-        GameTooltip:AddLine('Guildmates who can make it see it on their Request Board and in chat, even when nobody is online right now.',.85,.85,.85,true)
+        GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Post to the request board'),1,.82,0)
+        GameTooltip:AddLine(T('Guildmates who can make it see it on their Request Board and in chat, even when nobody is online right now.'),.85,.85,.85,true)
         GameTooltip:Show()
       end)
       a.b3:SetScript('OnLeave',GameTooltip_Hide)
     end
-    a.text:SetText(onList and ('On your shopping list: '..onList) or '')
+    a.text:SetText(onList and T('On your shopping list: {1}',onList) or '')
     place(a,28,56)
     -- Guild bank: ask for what your bags are missing, for as many as are on your shopping list (or one),
     -- or have it mailed straight to the crafter as a craft order.
     if reagents and #reagents>0 and GF.bankAPI() then
       local qty=onList or 1
       local items=GF.bankMissing(GF.recipeNeeds(r.info,qty))
-      local full=not items and 'Your bags already hold the materials'..(qty>1 and (' for '..qty) or '')
+      local full=not items and (qty>1 and T('Your bags already hold the materials for {1}',qty) or T('Your bags already hold the materials'))
       local ba=acquire('bankActions')
-      GF.setBankButton(ba.b1,'Get mats from guild bank',items,full,function() GF.bankRequest(items,'for '..qty..'× '..r.name); update() end)
+      GF.setBankButton(ba.b1,T('Get mats from guild bank'),items,full,function() GF.bankRequest(items,T('for {1}× {2}',qty,r.name)); update() end)
       if r.mine then ba.b2:Hide()
       else
-        GF.setBankButton(ba.b2,'Craft order via guild bank',items,full or (not target and 'No crafter online to take the order'),
+        GF.setBankButton(ba.b2,T('Craft order via guild bank'),items,full or (not target and T('No crafter online to take the order')),
           function() GF.craftOrder(r,target,qty); update() end)
       end
-      ba.text:SetText(qty>1 and ('For '..qty..', from your shopping list') or '')
+      ba.text:SetText(qty>1 and T('For {1}, from your shopping list',qty) or '')
       place(ba,28,56)
     end
     y=y+4
@@ -3175,7 +3201,8 @@ update=function()
   -- Searching from Home searches everything, like the All tab.
   if selected=='Home' and searching then selected='All' end
   sortButton:SetShown(not specialTabs[selected] or (selected=='All' and searching))
-  sortButton:SetText(GuildForgeDB.ui.sortAZ and 'Sort: A-Z' or 'Sort: skill')
+  sortButton:SetText(GuildForgeDB.ui.sortAZ and T('Sort: A-Z') or T('Sort: skill'))
+  GF.fitButton(sortButton,96)
   if selected=='Home' then GF.drawHome(ctx)
   elseif selected=='Requests' then GF.drawRequests(ctx)
   elseif selected=='All' then
@@ -3192,9 +3219,9 @@ update=function()
         local h=acquire('profHeader')
         h.icon:SetTexture(professionIcons[prof])
         h.name:SetText(GF.professionLabel(prof))
-        local info=d.crafterCount..' crafters'
-        if d.recipeCount>0 then info=info..'  |cffa0a0a0·|r  '..d.recipeCount..' recipes' end
-        if d.top then info=info..'  |cffa0a0a0·|r  Top: |cffffd100'..d.top.character..'|r ('..d.top.rank..')' end
+        local info=T('{1} crafters',d.crafterCount)
+        if d.recipeCount>0 then info=info..'  |cffa0a0a0·|r  '..T('{1} recipes',d.recipeCount) end
+        if d.top then info=info..'  |cffa0a0a0·|r  '..T('Top: {1}','|cffffd100'..d.top.character..'|r ('..d.top.rank..')') end
         h.info:SetText(info)
         h.icon:SetDesaturated(d.crafterCount==0)
         h:SetScript('OnClick',function() releaseSearchFocus(); selectTab(prof) end)
@@ -3209,17 +3236,17 @@ update=function()
         end
       end
     end
-    if not any then addNote('No matching professions, guild members, recipes, or reagents.',8) end
+    if not any then addNote(T('No matching professions, guild members, recipes, or reagents.'),8) end
     headerIcon:SetTexture(professionIcons.All)
-    headerTitle:SetText('Guild Professions')
-    headerSub:SetText(string.format('%d crafter entries  ·  %d recipes shared  ·  %d online with GuildForge',totalCrafters,totalRecipes,#activeUsers()))
+    headerTitle:SetText(T('Guild Professions'))
+    headerSub:SetText(T('{1} crafter entries',totalCrafters)..'  ·  '..T('{1} recipes shared',totalRecipes)..'  ·  '..T('{1} online with GuildForge',#activeUsers()))
   elseif selected=='Shopping' then
     local entries={}
     for _,e in ipairs(shoppingEntries()) do
       if not searching or found(e.name,term) or found(e.prof,term) or found(GF.professionLabel(e.prof),term) then entries[#entries+1]=e end
     end
-    if addSection('shop|recipes','Recipes to craft',#entries..' recipes') then
-      if #entries==0 then addNote('Your shopping list is empty. Expand any recipe and click "Add to list".',16) end
+    if addSection('shop|recipes',T('Recipes to craft'),T('{1} recipes',#entries)) then
+      if #entries==0 then addNote(T('Your shopping list is empty. Expand any recipe and click "{1}".',T('Add to list')),16) end
       for _,e in ipairs(entries) do
         local b=acquire('shopItem')
         nextStripe(b.stripe,.045)
@@ -3227,7 +3254,7 @@ update=function()
         b.name:SetText(GF.recipeLabel(e.name,e.info))
         b.prof:SetText(GF.professionLabel(e.prof))
         local times=craftableTimes(e.info)
-        b.status:SetText(times==nil and '|cff808080Reagents unknown|r' or (times>=e.qty and '|cff40ff40Mats ready|r' or '|cffff5a5aMissing mats|r'))
+        b.status:SetText(times==nil and ('|cff808080'..T('Reagents unknown')..'|r') or (times>=e.qty and ('|cff40ff40'..T('Mats ready')..'|r') or ('|cffff5a5a'..T('Missing mats')..'|r')))
         b.qty:SetText('x'..e.qty)
         b.minus:SetScript('OnClick',function() changeShopping(e.prof,e.key,-1); update() end)
         b.plus:SetScript('OnClick',function() changeShopping(e.prof,e.key,1); update() end)
@@ -3243,8 +3270,8 @@ update=function()
     local _,order=GF.shoppingNeeds()
     local missing=0
     for _,n in ipairs(order) do if bagCount(n.reagent)<n.need then missing=missing+1 end end
-    if addSection('shop|mats','Materials',missing==0 and (#order>0 and '|cff40ff40All gathered|r' or '') or ('|cffff5a5a'..missing..' still needed|r')) then
-      if #order==0 then addNote('Materials for the recipes on your list will appear here.',16) end
+    if addSection('shop|mats',T('Materials'),missing==0 and (#order>0 and ('|cff40ff40'..T('All gathered')..'|r') or '') or ('|cffff5a5a'..T('{1} still needed',missing)..'|r')) then
+      if #order==0 then addNote(T('Materials for the recipes on your list will appear here.'),16) end
       for _,n in ipairs(order) do
         local reagent=n.reagent
         local rb=acquire('reagent')
@@ -3252,9 +3279,9 @@ update=function()
         rb.name:SetText(reagentName(reagent))
         local bags,bank=bagCount(reagent)
         local text
-        if bags>=n.need then text='|cff40ff40'..bags..' / '..n.need..'  done|r'
-        else text='|cffff5a5a'..bags..' / '..n.need..'  need '..(n.need-bags)..' more|r' end
-        if bank>0 then text=text..'  |cff8fb8ff(+'..bank..' in bank)|r' end
+        if bags>=n.need then text='|cff40ff40'..bags..' / '..n.need..'  '..T('done')..'|r'
+        else text='|cffff5a5a'..bags..' / '..n.need..'  '..T('need {1} more',n.need-bags)..'|r' end
+        if bank>0 then text=text..'  |cff8fb8ff('..T('+{1} in bank',bank)..')|r' end
         rb.count:SetText(text..GF.bankText(reagent))
         rb:SetScript('OnEnter',function(self)
           if reagent.id then GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:SetHyperlink('item:'..reagent.id); GameTooltip:Show() end
@@ -3271,57 +3298,57 @@ update=function()
       local items=GF.bankMissing(order)
       local names={}
       for _,e in ipairs(shoppingEntries()) do names[#names+1]=e.qty..'× '..e.name end
-      local note='for '..table.concat(names,', ')
-      if #note>100 then note='for '..#names..' recipes on my shopping list' end
+      local note=T('for {1}',table.concat(names,', '))
+      if #note>100 then note=T('for {1} recipes on my shopping list',#names) end
       local ba=acquire('bankActions')
-      GF.setBankButton(ba.b1,'Get mats from guild bank',items,not items and 'Your bags already hold everything on the list',
+      GF.setBankButton(ba.b1,T('Get mats from guild bank'),items,not items and T('Your bags already hold everything on the list'),
         function() GF.bankRequest(items,note); update() end)
-      ba.b2:Hide(); ba.text:SetText('Asks for everything still needed')
+      ba.b2:Hide(); ba.text:SetText(T('Asks for everything still needed'))
       place(ba,28,8)
     end
     if #shoppingEntries()>0 then
       y=y+6
       local a=acquire('actions')
-      a.b1:SetText('Clear list'); a.b1:Enable()
+      a.b1:SetText(T('Clear list')); a.b1:Enable(); GF.fitButton(a.b1)
       a.b1:SetScript('OnClick',function() releaseSearchFocus(); wipe(GuildForgeDB.shopping); requestUpdate(); update() end)
       a.b2:Hide(); a.b3:Hide()
-      a.text:SetText('Item tooltips also show what you still need.')
+      a.text:SetText(T('Item tooltips also show what you still need.'))
       place(a,28,8)
     end
     headerIcon:SetTexture(professionIcons.Shopping)
-    headerTitle:SetText('Shopping List')
-    headerSub:SetText(#shoppingEntries()..' recipes  ·  '..#order..' materials  ·  '..(missing>0 and ('|cffff5a5a'..missing..' still needed|r') or '|cff40ff40nothing missing|r'))
+    headerTitle:SetText(T('Shopping List'))
+    headerSub:SetText(T('{1} recipes',#shoppingEntries())..'  ·  '..T('{1} materials',#order)..'  ·  '..(missing>0 and ('|cffff5a5a'..T('{1} still needed',missing)..'|r') or ('|cff40ff40'..T('nothing missing')..'|r')))
   else
     local prof=selected
     local d=GF.professionData(prof,term)
-    if addSection(prof..'|crafters','Crafters',GF.countText(#d.fc,#d.crafters)) then
-      if #d.fc==0 then addNote('No guildmates have shared '..GF.professionLabel(prof)..' yet.',16) end
+    if addSection(prof..'|crafters',T('Crafters'),GF.countText(#d.fc,#d.crafters)) then
+      if #d.fc==0 then addNote(T('No guildmates have shared {1} yet.',GF.professionLabel(prof)),16) end
       for i,c in ipairs(d.fc) do addCrafter(prof,c,i,false) end
     end
     addCooldownSection(prof..'|cooldowns',prof)
     if craftable[prof] or #d.recipes>0 then
       local extra=GF.countText(#d.fr,#d.recipes)
-      if d.filterName then extra='|cffffd100'..d.filterName..'|r only  ·  '..extra end
-      if addSection(prof..'|recipes','Recipes',extra) then
+      if d.filterName then extra=T('{1} only','|cffffd100'..d.filterName..'|r')..'  ·  '..extra end
+      if addSection(prof..'|recipes',T('Recipes'),extra) then
         if #d.fr==0 then
-          addNote(#d.recipes==0 and 'No recipes shared yet. Open the profession window on a character that knows it.' or 'No recipes match the current filters.',16)
+          addNote(#d.recipes==0 and T('No recipes shared yet. Open the profession window on a character that knows it.') or T('No recipes match the current filters.'),16)
         end
         for _,r in ipairs(d.fr) do addRecipe(prof,r) end
       end
     end
     if craftable[prof] and not d.filter then
-      if addSection(prof..'|unknown','Not known in guild',GF.countText(#d.unknown,d.unknownTotal),true) then
+      if addSection(prof..'|unknown',T('Not known in guild'),GF.countText(#d.unknown,d.unknownTotal),true) then
         if d.unknownTotal==0 then
-          addNote('Visit a '..GF.professionLabel(prof)..' trainer (or open the profession on Forever) to list recipes nobody in the guild knows yet.',16)
+          addNote(T('Visit a {1} trainer (or open the profession on Forever) to list recipes nobody in the guild knows yet.',GF.professionLabel(prof)),16)
         end
         for _,r in ipairs(d.unknown) do addUnknown(prof,r) end
       end
     end
     headerIcon:SetTexture(professionIcons[prof])
     headerTitle:SetText(GF.professionLabel(prof))
-    local sub=#d.crafters..' crafters  ·  '..#d.recipes..' recipes'
-    if craftable[prof] and d.ready>0 then sub=sub..'  ·  |cff40ff40'..d.ready..' you can craft now|r' end
-    if d.filterName then sub=sub..'  ·  showing |cffffd100'..d.filterName..'|r (click again to clear)' end
+    local sub=T('{1} crafters',#d.crafters)..'  ·  '..T('{1} recipes',#d.recipes)
+    if craftable[prof] and d.ready>0 then sub=sub..'  ·  |cff40ff40'..T('{1} you can craft now',d.ready)..'|r' end
+    if d.filterName then sub=sub..'  ·  '..T('showing {1} (click again to clear)','|cffffd100'..d.filterName..'|r') end
     headerSub:SetText(sub)
   end
   scrollContent:SetHeight(math.max(100,y+10))
@@ -3329,9 +3356,9 @@ update=function()
     t:SetChecked(t.name==selectedTab)
     if not specialTabs[t.name] then t:GetNormalTexture():SetDesaturated(not GF.hasProfession(t.name)) end
   end
-  local guild=(IsInGuild and IsInGuild()) and (GetGuildInfo and GetGuildInfo('player') or 'In guild') or 'Not in guild'
-  local queued=GF.queuedCount()>0 and ('  |cffa0a0a0·  sharing '..GF.queuedCount()..' messages|r') or ''
-  local newer=GF.newestVersion and ('  |cffa0a0a0·|r  |cff40ff40GuildForge '..GF.newestVersion..' is available|r') or ''
+  local guild=(IsInGuild and IsInGuild()) and (GetGuildInfo and GetGuildInfo('player') or T('In guild')) or T('Not in guild')
+  local queued=GF.queuedCount()>0 and ('  |cffa0a0a0·  '..T('sharing {1} messages',GF.queuedCount())..'|r') or ''
+  local newer=GF.newestVersion and ('  |cffa0a0a0·|r  |cff40ff40'..T('GuildForge {1} is available',GF.newestVersion)..'|r') or ''
   status:SetText('|cffffd100'..guild..'|r'..queued..newer)
 end
 
@@ -3364,9 +3391,9 @@ local function makeTab(index,name)
     GameTooltip:AddLine(specialTabs[name] or GF.professionLabel(name),1,.82,0)
     if name=='Requests' then
       local n=GF.requestsYouCanMake()
-      GameTooltip:AddLine(n>0 and (n..' you can make') or 'What guildmates need crafted',.85,.85,.85)
+      GameTooltip:AddLine(n>0 and T('{1} you can make',n) or T('What guildmates need crafted'),.85,.85,.85)
     end
-    if not specialTabs[name] and not GF.hasProfession(name) then GameTooltip:AddLine('No guildmates recorded yet',.6,.6,.6) end
+    if not specialTabs[name] and not GF.hasProfession(name) then GameTooltip:AddLine(T('No guildmates recorded yet'),.6,.6,.6) end
     GameTooltip:Show()
   end)
   t:SetScript('OnLeave',GameTooltip_Hide)
@@ -3389,33 +3416,34 @@ function GF.makeSettingsPanel(f,inset)
   panel:EnableMouse(true); panel:Hide()
   -- Swallow the wheel so the list underneath doesn't scroll while settings are open.
   panel:EnableMouseWheel(true); panel:SetScript('OnMouseWheel',function() end)
-  local title=panel:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); title:SetPoint('TOPLEFT',18,-16); title:SetText('Settings')
+  local title=panel:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); title:SetPoint('TOPLEFT',18,-16); title:SetText(T('Settings'))
   local y=-50
   local checks={}
   local function check(label,hint,get,set)
     local c=CreateFrame('CheckButton',nil,panel,'UICheckButtonTemplate')
     c:SetSize(26,26); c:SetPoint('TOPLEFT',16,y)
     local text=panel:CreateFontString(nil,'OVERLAY','GameFontHighlight'); text:SetPoint('LEFT',c,'RIGHT',4,1); text:SetText(label)
-    local sub=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); sub:SetPoint('TOPLEFT',text,'BOTTOMLEFT',0,-2); sub:SetText(hint)
+    local sub=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); sub:SetPoint('TOPLEFT',text,'BOTTOMLEFT',0,-2)
+    sub:SetPoint('RIGHT',panel,'RIGHT',-18,0); sub:SetJustifyH('LEFT'); sub:SetText(hint)
     c.get=get
     c:SetScript('OnClick',function(self) set(self:GetChecked() and true or false); requestUpdate() end)
     checks[#checks+1]=c
     y=y-44
   end
-  check('Show minimap button','Left-click opens GuildForge, right-click syncs. Also /guildforge minimap.',
+  check(T('Show minimap button'),T('Left-click opens GuildForge, right-click syncs. Also /guildforge minimap.'),
     function() return not GuildForgeDB.minimap.hide end,
     function(v) GuildForgeDB.minimap.hide=not v; if minimapButton then minimapButton:SetShown(v) end end)
-  check('Show GuildForge info in item tooltips','Who crafts an item, which recipes use it, and shopping-list needs.',
+  check(T('Show GuildForge info in item tooltips'),T('Who crafts an item, which recipes use it, and shopping-list needs.'),
     function() return GuildForgeDB.settings.tooltips end,
     function(v) GuildForgeDB.settings.tooltips=v end)
-  check('Sync with the guild when you log in','Sends your professions and asks guildmates for changed recipe lists.',
+  check(T('Sync with the guild when you log in'),T('Sends your professions and asks guildmates for changed recipe lists.'),
     function() return GuildForgeDB.settings.syncOnLogin end,
     function(v) GuildForgeDB.settings.syncOnLogin=v end)
-  check('Quiet mode','Hide routine chat messages such as scans and sync notices.',
+  check(T('Quiet mode'),T('Hide routine chat messages such as scans and sync notices.'),
     function() return GuildForgeDB.settings.quiet end,
     function(v) GuildForgeDB.settings.quiet=v end)
 
-  local scaleLabel=panel:CreateFontString(nil,'OVERLAY','GameFontHighlight'); scaleLabel:SetPoint('TOPLEFT',22,y-6); scaleLabel:SetText('Window scale')
+  local scaleLabel=panel:CreateFontString(nil,'OVERLAY','GameFontHighlight'); scaleLabel:SetPoint('TOPLEFT',22,y-6); scaleLabel:SetText(T('Window scale'))
   local minus=smallButton(panel,'-',26); minus:SetPoint('LEFT',scaleLabel,'RIGHT',14,0)
   local value=panel:CreateFontString(nil,'OVERLAY','GameFontNormal'); value:SetPoint('LEFT',minus,'RIGHT',8,0); value:SetWidth(44)
   local plus=smallButton(panel,'+',26); plus:SetPoint('LEFT',value,'RIGHT',8,0)
@@ -3424,22 +3452,22 @@ function GF.makeSettingsPanel(f,inset)
   plus:SetScript('OnClick',function() setScale(GuildForgeDB.settings.scale+.05); showScale() end)
   y=y-48
 
-  local push=smallButton(panel,'Re-share all my recipes',180); push:SetPoint('TOPLEFT',22,y)
+  local push=smallButton(panel,T('Re-share all my recipes'),180); push:SetPoint('TOPLEFT',22,y); GF.fitButton(push,180)
   push:SetScript('OnClick',GF.doPush)
   local pushHint=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); pushHint:SetPoint('LEFT',push,'RIGHT',10,0)
-  pushHint:SetText('Normal syncs only send lists that changed; use this if someone is missing yours.')
+  GF.hintBeside(pushHint,panel); pushHint:SetText(T('Normal syncs only send lists that changed; use this if someone is missing yours.'))
   y=y-36
-  local clear=smallButton(panel,'Clear my data',180); clear:SetPoint('TOPLEFT',22,y)
+  local clear=smallButton(panel,T('Clear my data'),180); clear:SetPoint('TOPLEFT',22,y); GF.fitButton(clear,180)
   clear:SetScript('OnClick',function() StaticPopup_Show('GUILDFORGE_CLEAR') end)
   local clearHint=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); clearHint:SetPoint('LEFT',clear,'RIGHT',10,0)
-  clearHint:SetText('Forget what you have received from guildmates and download it again fresh.')
+  GF.hintBeside(clearHint,panel); clearHint:SetText(T('Forget what you have received from guildmates and download it again fresh.'))
   y=y-36
-  local logButton=smallButton(panel,'Message log',180); logButton:SetPoint('TOPLEFT',22,y)
+  local logButton=smallButton(panel,T('Message log'),180); logButton:SetPoint('TOPLEFT',22,y); GF.fitButton(logButton,180)
   logButton:SetScript('OnClick',function() GF.openLog() end)
   local logHint=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); logHint:SetPoint('LEFT',logButton,'RIGHT',10,0)
-  logHint:SetText('Every GuildForge message as it is sent and received, with a copy button for bug reports.')
-  local done=smallButton(panel,'Done',90); done:SetPoint('BOTTOMRIGHT',-16,14)
-  local welcome=smallButton(panel,'Show welcome',120); welcome:SetPoint('RIGHT',done,'LEFT',-8,0)
+  GF.hintBeside(logHint,panel); logHint:SetText(T('Every GuildForge message as it is sent and received, with a copy button for bug reports.'))
+  local done=smallButton(panel,T('Done'),90); done:SetPoint('BOTTOMRIGHT',-16,14); GF.fitButton(done,90)
+  local welcome=smallButton(panel,T('Show welcome'),120); welcome:SetPoint('RIGHT',done,'LEFT',-8,0); GF.fitButton(welcome,120)
   welcome:SetScript('OnClick',function() panel:Hide(); GF.openWelcome() end)
   local version=panel:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); version:SetPoint('BOTTOMLEFT',22,20)
   version:SetText('GuildForge v'..VERSION)
@@ -3544,10 +3572,11 @@ local function makeWindow()
     b:SetScript('OnClick',function(...) releaseSearchFocus(); fn(...) end)
     return b
   end
-  local sync=button('Sync',70,{'TOPLEFT',22,-36},GF.syncNow)
+  local sync=button(T('Sync'),70,{'TOPLEFT',22,-36},GF.syncNow)
+  GF.fitButton(sync,70)
   sync:SetScript('OnEnter',function(self)
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Sync',1,.82,0)
-    GameTooltip:AddLine('Share your professions and ask the guild for anything new. This also happens on its own when you log in.',.85,.85,.85,true)
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Sync'),1,.82,0)
+    GameTooltip:AddLine(T('Share your professions and ask the guild for anything new. This also happens on its own when you log in.'),.85,.85,.85,true)
     GameTooltip:Show()
   end)
   sync:SetScript('OnLeave',GameTooltip_Hide)
@@ -3555,7 +3584,7 @@ local function makeWindow()
   gear:SetSize(22,22); gear:SetPoint('LEFT',sync,'RIGHT',8,0)
   gear:SetNormalTexture('Interface\\Icons\\INV_Misc_Gear_01')
   gear:SetHighlightTexture('Interface\\Buttons\\ButtonHilight-Square','ADD')
-  gear:SetScript('OnEnter',function(self) GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Settings',1,.82,0); GameTooltip:Show() end)
+  gear:SetScript('OnEnter',function(self) GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Settings'),1,.82,0); GameTooltip:Show() end)
   gear:SetScript('OnLeave',GameTooltip_Hide)
 
   searchBox=CreateFrame('EditBox',nil,f,'InputBoxTemplate')
@@ -3563,7 +3592,8 @@ local function makeWindow()
   local searchIcon=searchBox:CreateTexture(nil,'OVERLAY')
   searchIcon:SetTexture('Interface\\Common\\UI-Searchbox-Icon'); searchIcon:SetSize(14,14); searchIcon:SetPoint('RIGHT',-4,-1); searchIcon:SetVertexColor(.7,.7,.7)
   local placeholder=searchBox:CreateFontString(nil,'OVERLAY','GameFontDisableSmall')
-  placeholder:SetPoint('LEFT',2,0); placeholder:SetText('Search recipes, crafters, reagents...')
+  placeholder:SetPoint('LEFT',2,0); placeholder:SetPoint('RIGHT',-20,0); placeholder:SetJustifyH('LEFT')
+  placeholder:SetText(T('Search recipes, crafters, reagents...'))
   local function syncPlaceholder(self) placeholder:SetShown(self:GetText()=='' and not self:HasFocus()) end
   searchBox:SetScript('OnTextChanged',function(self) syncPlaceholder(self); update() end)
   searchBox:SetScript('OnEscapePressed',function(self) self:ClearFocus() end)
@@ -3575,20 +3605,23 @@ local function makeWindow()
   matsCheck:SetSize(24,24); matsCheck:SetPoint('LEFT',searchBox,'RIGHT',8,0)
   matsCheck:SetChecked(GuildForgeDB.ui.matsOnly)
   local matsLabel=f:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-  matsLabel:SetPoint('LEFT',matsCheck,'RIGHT',0,1); matsLabel:SetText('Have mats')
+  matsLabel:SetPoint('LEFT',matsCheck,'RIGHT',0,1); matsLabel:SetText(T('Have mats'))
   matsCheck:SetScript('OnClick',function(self) releaseSearchFocus(); GuildForgeDB.ui.matsOnly=self:GetChecked() and true or false; update() end)
   matsCheck:SetScript('OnEnter',function(self)
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Only show recipes you have the reagents for in your bags',1,1,1,true); GameTooltip:Show()
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Only show recipes you have the reagents for in your bags'),1,1,1,true); GameTooltip:Show()
   end)
   matsCheck:SetScript('OnLeave',GameTooltip_Hide)
   onlineCheck=CreateFrame('CheckButton',nil,f,'UICheckButtonTemplate')
   onlineCheck:SetSize(24,24); onlineCheck:SetPoint('LEFT',matsLabel,'RIGHT',6,-1)
   onlineCheck:SetChecked(GuildForgeDB.ui.onlineOnly)
   local onlineLabel=f:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall')
-  onlineLabel:SetPoint('LEFT',onlineCheck,'RIGHT',0,1); onlineLabel:SetText('Online only')
+  onlineLabel:SetPoint('LEFT',onlineCheck,'RIGHT',0,1); onlineLabel:SetText(T('Online only'))
+  -- Room for the two filters right of the search box, however long their labels are in this language.
+  local filters=8+24+(matsLabel:GetStringWidth() or 0)+6+24+(onlineLabel:GetStringWidth() or 0)+20
+  searchBox:SetPoint('TOPRIGHT',-math.max(238,math.floor(filters)),-37)
   onlineCheck:SetScript('OnClick',function(self) releaseSearchFocus(); GuildForgeDB.ui.onlineOnly=self:GetChecked() and true or false; update() end)
   onlineCheck:SetScript('OnEnter',function(self)
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Only show crafters who are online, and recipes one of them (or you) can make right now',1,1,1,true); GameTooltip:Show()
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Only show crafters who are online, and recipes one of them (or you) can make right now'),1,1,1,true); GameTooltip:Show()
   end)
   onlineCheck:SetScript('OnLeave',GameTooltip_Hide)
 
@@ -3601,8 +3634,8 @@ local function makeWindow()
   sortButton=smallButton(header,'',96); sortButton:SetPoint('TOPRIGHT',-6,-2)
   sortButton:SetScript('OnClick',function() releaseSearchFocus(); GuildForgeDB.ui.sortAZ=not GuildForgeDB.ui.sortAZ or nil; update() end)
   sortButton:SetScript('OnEnter',function(self)
-    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine('Recipe order',1,.82,0)
-    GameTooltip:AddLine(GuildForgeDB.ui.sortAZ and 'A to Z. Click to sort by skill level instead.' or 'By skill level, lowest first. Click to sort A to Z instead.',.85,.85,.85,true)
+    GameTooltip:SetOwner(self,'ANCHOR_RIGHT'); GameTooltip:AddLine(T('Recipe order'),1,.82,0)
+    GameTooltip:AddLine(GuildForgeDB.ui.sortAZ and T('A to Z. Click to sort by skill level instead.') or T('By skill level, lowest first. Click to sort A to Z instead.'),.85,.85,.85,true)
     GameTooltip:Show()
   end)
   sortButton:SetScript('OnLeave',GameTooltip_Hide)
@@ -3646,10 +3679,10 @@ end
 -- Welcome: a short tour the first time GuildForge loads, and again from Settings or /gf welcome. It also says
 -- what new players most often miss: only guildmates who have GuildForge too show up.
 GF.WELCOME_STEPS={
-  {'Interface\\Icons\\INV_Misc_Book_09','Share your professions','Open each of your profession windows once. GuildForge shares your skills and recipes with the guild and keeps them current as you learn more.'},
-  {'Interface\\Icons\\INV_Shirt_GuildTabard_01','Open GuildForge','Click the GF button on your minimap or type /gf. Home shows who is online and guild news; the tabs down the side list every profession.'},
-  {'Interface\\Icons\\INV_Misc_Spyglass_02','Find a crafter','Search for any recipe, crafter or reagent. Click a recipe to see its reagents and who can make it, then ask them or add it to your shopping list.'},
-  {'Interface\\Icons\\INV_Misc_Note_01','Post a request','Nobody online who can make it? Post a request: guildmates who can make it see it on the Request Board and get a chat message.'},
+  {'Interface\\Icons\\INV_Misc_Book_09',T('Share your professions'),T('Open each of your profession windows once. GuildForge shares your skills and recipes with the guild and keeps them current as you learn more.')},
+  {'Interface\\Icons\\INV_Shirt_GuildTabard_01',T('Open GuildForge'),T('Click the GF button on your minimap or type /gf. Home shows who is online and guild news; the tabs down the side list every profession.')},
+  {'Interface\\Icons\\INV_Misc_Spyglass_02',T('Find a crafter'),T('Search for any recipe, crafter or reagent. Click a recipe to see its reagents and who can make it, then ask them or add it to your shopping list.')},
+  {'Interface\\Icons\\INV_Misc_Note_01',T('Post a request'),T('Nobody online who can make it? Post a request: guildmates who can make it see it on the Request Board and get a chat message.')},
 }
 function GF.openWelcome()
   if GuildForgeDB then GuildForgeDB.settings.welcomeSeen=true end
@@ -3670,13 +3703,14 @@ function GF.openWelcome()
     local logo=d:CreateTexture(nil,'ARTWORK'); logo:SetSize(36,36); logo:SetPoint('TOPLEFT',26,-24)
     logo:SetTexture(professionIcons.Blacksmithing); logo:SetTexCoord(.07,.93,.07,.93)
     local title=d:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); title:SetPoint('TOPLEFT',logo,'TOPRIGHT',12,-2)
-    title:SetText('Welcome to GuildForge')
+    title:SetText(T('Welcome to GuildForge'))
     local intro=d:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); intro:SetPoint('TOPLEFT',title,'BOTTOMLEFT',0,-4)
     intro:SetWidth(370); intro:SetJustifyH('LEFT')
-    intro:SetText('See who in your guild can craft what, and what it takes to make it.')
+    intro:SetText(T('See who in your guild can craft what, and what it takes to make it.'))
     -- Each step: an icon, a heading and two or three lines of text, which is taller than the icon, so the next
     -- step hangs off the bottom of this one's text.
     local above
+    local textHeight=0
     for _,step in ipairs(GF.WELCOME_STEPS) do
       local icon=d:CreateTexture(nil,'ARTWORK'); icon:SetSize(28,28); icon:SetTexture(step[1]); icon:SetTexCoord(.07,.93,.07,.93)
       if above then icon:SetPoint('TOPLEFT',above,'BOTTOMLEFT',-40,-12) else icon:SetPoint('TOPLEFT',logo,'BOTTOMLEFT',4,-20) end
@@ -3684,6 +3718,7 @@ function GF.openWelcome()
       head:SetJustifyH('LEFT'); head:SetText(step[2])
       local body=d:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); body:SetPoint('TOPLEFT',head,'BOTTOMLEFT',0,-3)
       body:SetWidth(360); body:SetJustifyH('LEFT'); body:SetJustifyV('TOP'); body:SetText(step[3])
+      textHeight=textHeight+math.max(28,(head:GetStringHeight() or 14)+3+(body:GetStringHeight() or 24))+12
       above=body
     end
     -- The one thing to know: guildmates without GuildForge don't show up.
@@ -3693,13 +3728,15 @@ function GF.openWelcome()
     local bar=note:CreateTexture(nil,'ARTWORK'); bar:SetPoint('TOPLEFT'); bar:SetPoint('BOTTOMLEFT'); bar:SetWidth(3); bar:SetColorTexture(1,.75,.25,.9)
     local noteText=note:CreateFontString(nil,'OVERLAY','GameFontHighlightSmall'); noteText:SetPoint('TOPLEFT',12,-8)
     noteText:SetWidth(400); noteText:SetJustifyH('LEFT'); noteText:SetJustifyV('TOP')
-    noteText:SetText('|cffffd100Works with guildmates who have GuildForge.|r Only guildmates with GuildForge 1.4.0 or newer show up and see your professions. Anyone without it isn\'t listed, so ask your guild to install it.')
+    noteText:SetText('|cffffd100'..T('Works with guildmates who have GuildForge.')..'|r '..T("Only guildmates with GuildForge 1.4.0 or newer show up and see your professions. Anyone without it isn't listed, so ask your guild to install it."))
     note:SetHeight((noteText:GetStringHeight() or 30)+16)
+    -- Longer languages wrap to more lines: grow the window to fit (logo and title 80, note and buttons below).
+    d:SetHeight(math.max(440,80+textHeight+4+note:GetHeight()+70))
     local hint=d:CreateFontString(nil,'OVERLAY','GameFontDisableSmall'); hint:SetPoint('BOTTOMLEFT',26,24)
-    hint:SetText('Show this again from Settings.')
-    local done=smallButton(d,'Got it',90); done:SetPoint('BOTTOMRIGHT',-24,18)
+    hint:SetText(T('Show this again from Settings.'))
+    local done=smallButton(d,T('Got it'),90); done:SetPoint('BOTTOMRIGHT',-24,18); GF.fitButton(done,90)
     done:SetScript('OnClick',function() d:Hide() end)
-    local open=smallButton(d,'Open GuildForge',130); open:SetPoint('RIGHT',done,'LEFT',-8,0)
+    local open=smallButton(d,T('Open GuildForge'),130); open:SetPoint('RIGHT',done,'LEFT',-8,0); GF.fitButton(open,130)
     open:SetScript('OnClick',function()
       d:Hide()
       if not (window and window:IsShown()) then toggle() end
@@ -3713,9 +3750,9 @@ function GF.registerOptions()
   local panel=CreateFrame('Frame')
   local title=panel:CreateFontString(nil,'OVERLAY','GameFontNormalLarge'); title:SetPoint('TOPLEFT',16,-16); title:SetText('GuildForge')
   local text=panel:CreateFontString(nil,'OVERLAY','GameFontHighlight'); text:SetPoint('TOPLEFT',title,'BOTTOMLEFT',0,-8)
-  text:SetText('Settings live in the GuildForge window. You can also use the GF minimap button or /guildforge.')
+  text:SetText(T('Settings live in the GuildForge window. You can also use the GF minimap button or /guildforge.'))
   local open=CreateFrame('Button',nil,panel,'UIPanelButtonTemplate')
-  open:SetSize(200,24); open:SetPoint('TOPLEFT',text,'BOTTOMLEFT',0,-12); open:SetText('Open GuildForge settings')
+  open:SetSize(200,24); open:SetPoint('TOPLEFT',text,'BOTTOMLEFT',0,-12); open:SetText(T('Open GuildForge settings')); GF.fitButton(open,200)
   open:SetScript('OnClick',function()
     if SettingsPanel and HideUIPanel then HideUIPanel(SettingsPanel) end
     openSettings()
@@ -3756,17 +3793,17 @@ local function showMinimapTooltip(self)
   GameTooltip:SetOwner(self,'ANCHOR_LEFT')
   GameTooltip:AddLine('GuildForge',1,.82,0)
   local users=activeUsers(true)
-  GameTooltip:AddLine(#users..' online with GuildForge',1,1,1)
+  GameTooltip:AddLine(T('{1} online with GuildForge',#users),1,1,1)
   for i=1,math.min(#users,15) do GameTooltip:AddLine('   '..users[i],.55,.9,.55) end
-  if #users>15 then GameTooltip:AddLine('   and '..(#users-15)..' more',.6,.6,.6) end
+  if #users>15 then GameTooltip:AddLine('   '..T('and {1} more',#users-15),.6,.6,.6) end
   local _,ready=GF.gatherCooldowns(nil,'')
-  if ready>0 then GameTooltip:AddLine(ready..' profession cooldown'..(ready==1 and '' or 's')..' ready',.4,1,.4) end
+  if ready>0 then GameTooltip:AddLine(ready==1 and T('1 profession cooldown ready') or T('{1} profession cooldowns ready',ready),.4,1,.4) end
   local canMake=GF.requestsYouCanMake()
-  if canMake>0 then GameTooltip:AddLine(canMake..' request'..(canMake==1 and '' or 's')..' you can make',.4,1,.4) end
+  if canMake>0 then GameTooltip:AddLine(canMake==1 and T('1 request you can make') or T('{1} requests you can make',canMake),.4,1,.4) end
   GameTooltip:AddLine(' ')
-  GameTooltip:AddLine('|cffffd100Left-click|r  open GuildForge',.85,.85,.85)
-  GameTooltip:AddLine('|cffffd100Right-click|r  sync with guild',.85,.85,.85)
-  GameTooltip:AddLine('|cffffd100Drag|r  move this button',.85,.85,.85)
+  GameTooltip:AddLine('|cffffd100'..T('Left-click')..'|r  '..T('open GuildForge'),.85,.85,.85)
+  GameTooltip:AddLine('|cffffd100'..T('Right-click')..'|r  '..T('sync with guild'),.85,.85,.85)
+  GameTooltip:AddLine('|cffffd100'..T('Drag')..'|r  '..T('move this button'),.85,.85,.85)
   GameTooltip:Show()
 end
 refreshMinimap=function()
@@ -3837,7 +3874,7 @@ SlashCmdList['GUILDFORGE']=function(message)
   elseif message=='clear' then StaticPopup_Show('GUILDFORGE_CLEAR')
   elseif message=='who' then
     local users=activeUsers(true)
-    log(#users..' online with GuildForge:',true)
+    log(T('{1} online with GuildForge',#users)..':',true)
     for _,line in ipairs(users) do log('   '..line,true) end
   elseif message=='sync' then doSync()
   elseif message=='push' then GF.doPush()
@@ -3846,9 +3883,9 @@ SlashCmdList['GUILDFORGE']=function(message)
   elseif message=='minimap' then
     GuildForgeDB.minimap.hide=not GuildForgeDB.minimap.hide
     if minimapButton then minimapButton:SetShown(not GuildForgeDB.minimap.hide) end
-    log('Minimap button '..(GuildForgeDB.minimap.hide and 'hidden' or 'shown')..'.',true)
+    log(GuildForgeDB.minimap.hide and T('Minimap button hidden.') or T('Minimap button shown.'),true)
   elseif message=='help' then
-    log('/guildforge opens the window; sync asks the guild for changes; push re-shares all your recipes; settings opens options; home and requests open those tabs; clear forgets received data and re-downloads it; minimap toggles the button; who lists guildmates and their versions; status shows counters; debug shows how names and messages are read; log opens the live message log; welcome shows the welcome tour again.',true)
+    log(T('/guildforge opens the window; sync asks the guild for changes; push re-shares all your recipes; settings opens options; home and requests open those tabs; clear forgets received data and re-downloads it; minimap toggles the button; who lists guildmates and their versions; status shows counters; debug shows how names and messages are read; log opens the live message log; welcome shows the welcome tour again.'),true)
   else toggle() end
 end
 -- Each client lacks some of these events, and registering an unknown one throws.
@@ -3883,7 +3920,7 @@ clearMyData=function()
     end
   end
   requestUpdate()
-  log('Cleared your GuildForge data. Downloading fresh data from the guild...',true)
+  log(T('Cleared your GuildForge data. Downloading fresh data from the guild...'),true)
   doSync()
 end
 -- Recipe names in your language for the Discord bot (companion/guildforge_discord.py), written when you log out
@@ -3925,17 +3962,17 @@ function GF.requestDialog()
   tinsert(UISpecialFrames,'GuildForgeRequestDialog')
   d.title=fontString(d,'GameFontNormal','CENTER'); d.title:SetPoint('TOP',0,-20); d.title:SetWidth(300)
   local hint=fontString(d,'GameFontDisableSmall','CENTER'); hint:SetPoint('TOP',d.title,'BOTTOM',0,-4)
-  hint:SetText('Guildmates who can make it will see it.')
-  local amountLabel=fontString(d,'GameFontHighlightSmall'); amountLabel:SetPoint('TOPLEFT',26,-66); amountLabel:SetText('Amount')
+  hint:SetText(T('Guildmates who can make it will see it.'))
+  local amountLabel=fontString(d,'GameFontHighlightSmall'); amountLabel:SetPoint('TOPLEFT',26,-66); amountLabel:SetText(T('Amount'))
   d.minus=smallButton(d,'-',24); d.minus:SetPoint('LEFT',d,'TOPLEFT',120,-71)
   d.qty=CreateFrame('EditBox',nil,d,'InputBoxTemplate')
   d.qty:SetSize(30,20); d.qty:SetPoint('LEFT',d.minus,'RIGHT',10,0); d.qty:SetAutoFocus(false)
   d.qty:SetNumeric(true); d.qty:SetMaxLetters(2); d.qty:SetJustifyH('CENTER')
   d.plus=smallButton(d,'+',24); d.plus:SetPoint('LEFT',d.qty,'RIGHT',4,0)
-  local noteLabel=fontString(d,'GameFontHighlightSmall'); noteLabel:SetPoint('TOPLEFT',26,-94); noteLabel:SetText('Note (optional)')
+  local noteLabel=fontString(d,'GameFontHighlightSmall'); noteLabel:SetPoint('TOPLEFT',26,-94); noteLabel:SetText(T('Note (optional)'))
   d.note=CreateFrame('EditBox',nil,d,'InputBoxTemplate')
   d.note:SetSize(190,20); d.note:SetPoint('LEFT',d,'TOPLEFT',126,-99); d.note:SetAutoFocus(false); d.note:SetMaxLetters(60)
-  d.post=smallButton(d,'Post',90); d.post:SetPoint('BOTTOMRIGHT',d,'BOTTOM',-4,18)
+  d.post=smallButton(d,T('Post'),90); d.post:SetPoint('BOTTOMRIGHT',d,'BOTTOM',-4,18)
   d.cancel=smallButton(d,CANCEL or 'Cancel',90); d.cancel:SetPoint('BOTTOMLEFT',d,'BOTTOM',4,18)
   local function step(n) d.qty:SetText(tostring(GF.requestQty(GF.requestQty(d.qty:GetText())+n))) end
   local function post()
@@ -3959,13 +3996,13 @@ end
 function GF.askRequest(prof,tok,qty)
   local d=GF.requestDialog()
   d.data={prof=prof,tok=tok}
-  d.title:SetText('Request '..GF.recipeName(prof,tok))
+  d.title:SetText(T('Request {1}',GF.recipeName(prof,tok)))
   d.qty:SetText(tostring(GF.requestQty(qty))); d.note:SetText('')
   d:Show()
   d.qty:SetFocus(); d.qty:HighlightText()
 end
 StaticPopupDialogs['GUILDFORGE_CLEAR']={
-  text='Clear your GuildForge data?\n\nEverything received from guildmates is removed and downloaded again. Your own professions and recipes are kept.',
+  text=T('Clear your GuildForge data?')..'\n\n'..T('Everything received from guildmates is removed and downloaded again. Your own professions and recipes are kept.'),
   button1=YES, button2=NO,
   OnAccept=function() clearMyData() end,
   timeout=0, whileDead=true, hideOnEscape=true,
@@ -3979,9 +4016,9 @@ frame:SetScript('OnEvent',function(_,event,...)
     GF.registerOptions()
     GF.hookTooltips()
     requestRoster()
-    log('v'..VERSION..' loaded. Click the GF minimap button or type /guildforge to open.')
+    log(T('v{1} loaded. Click the GF minimap button or type /guildforge to open.',VERSION))
     if GF.wasReset then
-      log('GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you.',true)
+      log(T('GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you.'),true)
     end
     -- The welcome tour, once, after the login messages have settled.
     if not GuildForgeDB.settings.welcomeSeen then later(3,function() if not GuildForgeDB.settings.welcomeSeen then GF.openWelcome() end end) end

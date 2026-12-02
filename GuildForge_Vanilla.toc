@@ -8,4 +8,13 @@
 ## OptionalDeps: GuildBankToons
 ## IconTexture: Interface\Icons\Trade_BlackSmithing
 
+Locales\Locales.lua
+Locales\deDE.lua
+Locales\frFR.lua
+Locales\esES.lua
+Locales\ptBR.lua
+Locales\ruRU.lua
+Locales\koKR.lua
+Locales\zhCN.lua
+Locales\zhTW.lua
 GuildForge.lua

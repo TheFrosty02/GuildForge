@@ -16,6 +16,7 @@ local function newObj(kind,name)
     if k=='Enable' or k=='Disable' then return function(self) self.__disabled=(k=='Disable') end end
     if k=='IsEnabled' then return function(self) return not self.__disabled end end
     if k=='GetWidth' or k=='GetHeight' or k=='GetStringHeight' or k=='GetFrameLevel' or k=='GetEffectiveScale' then return function() return 10 end end
+    if k=='GetStringWidth' then return function(self) return #(self.__text or '')*6 end end
     if k=='GetCenter' then return function() return 0,0 end end
     if k=='HasFocus' or k=='GetChecked' or k=='IsOwned' then return function() return false end end
     if k=='GetNormalTexture' or k=='GetCheckedTexture' or k=='GetFontString' then return function() return newObj('region') end end
@@ -23,6 +24,8 @@ local function newObj(kind,name)
     return function() return nil end
   end})
 end
+-- The client's language: set LOCALE (e.g. 'deDE') before loading to see GuildForge's text translated.
+function GetLocale() return LOCALE or 'enUS' end
 KNOWN_EVENTS={}
 for _,e in ipairs({'PLAYER_LOGIN','PLAYER_LOGOUT','SKILL_LINES_CHANGED','CHAT_MSG_ADDON','PLAYER_GUILD_UPDATE','TRADE_SKILL_SHOW','TRADE_SKILL_UPDATE','CRAFT_SHOW','CRAFT_UPDATE','TRAINER_SHOW','TRAINER_UPDATE','UNIT_SPELLCAST_SUCCEEDED','GUILD_ROSTER_UPDATE','BAG_UPDATE','GET_ITEM_INFO_RECEIVED'}) do KNOWN_EVENTS[e]=true end
 function CreateFrame(kind,name)
