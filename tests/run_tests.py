@@ -957,6 +957,40 @@ def guild_of(names, setup=''):
     return players
 
 
+BOP_ITEMS = r"""
+  -- Linen Cloak binds when it's made; other items bind when equipped (GetItemInfo's 14th value).
+  BOP={['Linen Cloak']=true}
+  local baseInfo=GetItemInfo
+  function GetItemInfo(id)
+    local n=baseInfo(id)
+    if not n then return nil end
+    return n,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,nil,BOP[n] and 1 or 2
+  end
+"""
+
+
+def test_bind_on_pickup():
+    kota, bob = guild_of([('Kota', 'Arkbinky', ['First Aid', 9, 75], ['Linen Bandage']),
+                          ('Bob', 'Smith', ['Tailoring', 24, 75], ['Bolt of Linen Cloth', 'Linen Cloak'])], setup=BOP_ITEMS)
+    lists = kota.lua.eval("""(function() local d=GF_NS.professionData('Tailoring','')
+      local a,b={},{} for _,r in ipairs(d.fr) do a[#a+1]=r.name end for _,r in ipairs(d.bop) do b[#b+1]=r.name end
+      return table.concat(a,',')..'|'..table.concat(b,',') end)()""")
+    check('bind on pickup: in its own list, not the main one', lists == 'Bolt of Linen Cloth|Linen Cloak', lists)
+    tok = kota.lua.eval("GF_NS.professionData('Tailoring','').bop[1].key")
+    posted = kota.lua.eval("GF_NS.postRequest('Tailoring','%s',1)" % tok)
+    others = bob.lua.eval("tostring(GF_NS.canMakeRequest({prof='Tailoring',tok='%s'}))" % tok)
+    check('bind on pickup: no requests, and nobody can take one for you', posted is None and others == 'false', '%r %r' % (posted, others))
+    # Expanded in its section: no Ask or Request, and the reason instead.
+    k = kota.lua.globals()
+    k.GF_TEST_tab('Tailoring')
+    opened = kota.lua.eval("""(function() for _,f in ipairs(frames) do local l=rawget(f,'label')
+      if f.__shown and type(l)=='table' and l.__text=='Bind on pickup (crafter only)' then f.__scripts.OnClick(f) return true end end
+      return false end)()""")
+    k.GF_TEST_expand('Linen Cloak')
+    _, buttons = k.GF_TEST_view()
+    check('bind on pickup: expanded, it offers no request or crafter to ask', opened and 'Bind on pickup' in buttons
+          and 'Request' not in buttons and not any(str(t).startswith('Ask ') for t in buttons), str(list(buttons)))
+
 def test_guild_news():
     kota, bob = guild_of([('Kota', 'Arkbinky', ['First Aid', 9, 75], ['Linen Bandage']),
                           ('Bob', 'Smith', ['Tailoring', 24, 75], ['Bolt of Linen Cloth'])])
@@ -1490,6 +1524,7 @@ if __name__ == '__main__':
     test_guild_news()
     test_profession_named_differently()
     test_request_board()
+    test_bind_on_pickup()
     test_spanish_client()
     test_profession_names()
     test_filters()

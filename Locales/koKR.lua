@@ -263,4 +263,11 @@ GF.addStrings{
 ["v{1} loaded. Click the GF minimap button or type /guildforge to open."]="v{1} 로드됨. 미니맵의 GF 버튼을 클릭하거나 /guildforge 를 입력해 여세요.",
 ["GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you."]="GuildForge가 이제 제조법을 ID로 공유하며 새로 시작했습니다. 각 전문 기술 창을 한 번씩 열어 제조법을 다시 공유하세요. 길드원도 1.4.0 이상이어야 동기화됩니다.",
 ["Not learned"]="배우지 않음",
+["Bind on pickup"]="획득 시 귀속",
+["Bind on pickup (crafter only)"]="획득 시 귀속 (제작자 전용)",
+["Binds when it's made: only the crafter can use it."]="제작하면 귀속됩니다: 제작자만 사용할 수 있습니다.",
+["It binds when it's made, so it can't be traded. {1} can cancel it."]="제작하면 귀속되어 거래할 수 없습니다. {1}님이 요청을 취소할 수 있습니다.",
+["Only its crafters can use it: it can't be traded."]="제작자만 사용할 수 있습니다: 거래할 수 없습니다.",
+["These bind when they're made, so only the crafter can use them. Guildmates can't make them for you."]="이 아이템은 제작하면 귀속되어 제작자만 사용할 수 있습니다. 길드원이 대신 만들어 줄 수 없습니다.",
+["{1} binds when it's made, so a guildmate can't craft it for you."]="{1}: 제작하면 귀속되어 길드원이 대신 만들어 줄 수 없습니다.",
 }

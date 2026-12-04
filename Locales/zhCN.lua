@@ -263,4 +263,11 @@ GF.addStrings{
 ["v{1} loaded. Click the GF minimap button or type /guildforge to open."]="v{1} 已加载。点击小地图 GF 按钮或输入 /guildforge 打开。",
 ["GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you."]="GuildForge 现在按 ID 共享配方，并已重新开始。请把每个专业窗口打开一次以重新共享配方。公会成员需要 1.4.0 或更高版本才能与你同步。",
 ["Not learned"]="未学会",
+["Bind on pickup"]="拾取后绑定",
+["Bind on pickup (crafter only)"]="拾取后绑定（仅制作者）",
+["Binds when it's made: only the crafter can use it."]="制作后即绑定：只有制作者能使用。",
+["It binds when it's made, so it can't be traded. {1} can cancel it."]="制作后即绑定，无法交易。{1} 可以取消。",
+["Only its crafters can use it: it can't be traded."]="只有制作者能使用：无法交易。",
+["These bind when they're made, so only the crafter can use them. Guildmates can't make them for you."]="这些物品制作后即绑定，只有制作者能使用。公会成员无法替你制作。",
+["{1} binds when it's made, so a guildmate can't craft it for you."]="{1} 制作后即绑定，公会成员无法替你制作。",
 }

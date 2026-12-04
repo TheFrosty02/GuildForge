@@ -263,4 +263,11 @@ GF.addStrings{
 ["v{1} loaded. Click the GF minimap button or type /guildforge to open."]="v{1} chargé. Cliquez sur le bouton GF de la minicarte ou tapez /guildforge pour l'ouvrir.",
 ["GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you."]="GuildForge partage désormais les recettes par ID et repart de zéro. Ouvrez une fois chaque fenêtre de métier pour repartager vos recettes. Vos membres ont besoin de la 1.4.0 ou plus pour se synchroniser avec vous.",
 ["Not learned"]="Non apprise",
+["Bind on pickup"]="Lié quand ramassé",
+["Bind on pickup (crafter only)"]="Lié quand ramassé (artisan seulement)",
+["Binds when it's made: only the crafter can use it."]="Lié dès sa fabrication : seul l’artisan peut l’utiliser.",
+["It binds when it's made, so it can't be traded. {1} can cancel it."]="Il est lié dès sa fabrication et ne peut pas être échangé. {1} peut annuler la demande.",
+["Only its crafters can use it: it can't be traded."]="Seuls ses artisans peuvent l’utiliser : il ne peut pas être échangé.",
+["These bind when they're made, so only the crafter can use them. Guildmates can't make them for you."]="Ces objets sont liés dès leur fabrication : seul l’artisan peut les utiliser. Les membres de la guilde ne peuvent pas les fabriquer pour vous.",
+["{1} binds when it's made, so a guildmate can't craft it for you."]="{1} est lié dès sa fabrication : un membre de la guilde ne peut pas le fabriquer pour vous.",
 }

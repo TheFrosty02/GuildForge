@@ -264,4 +264,11 @@ GF.addStrings{
 ["v{1} loaded. Click the GF minimap button or type /guildforge to open."]="v{1} загружен. Нажмите кнопку GF у миникарты или введите /guildforge.",
 ["GuildForge now shares recipes by ID and started fresh. Open each of your profession windows once to share your recipes again. Guildmates need 1.4.0 or later to sync with you."]="GuildForge теперь передаёт рецепты по ID и начал с чистого листа. Откройте один раз окно каждой профессии, чтобы снова поделиться рецептами. Для синхронизации с вами участникам нужна версия 1.4.0 или новее.",
 ["Not learned"]="Не изучен",
+["Bind on pickup"]="Персональный при получении",
+["Bind on pickup (crafter only)"]="Персональные при получении (только для мастера)",
+["Binds when it's made: only the crafter can use it."]="Становится персональным при создании: пользоваться может только мастер.",
+["It binds when it's made, so it can't be traded. {1} can cancel it."]="Становится персональным при создании, поэтому его нельзя передать. {1} может отменить заказ.",
+["Only its crafters can use it: it can't be traded."]="Пользоваться могут только мастера: его нельзя передать.",
+["These bind when they're made, so only the crafter can use them. Guildmates can't make them for you."]="Эти предметы становятся персональными при создании, поэтому пользоваться ими может только мастер. Согильдийцы не могут сделать их для вас.",
+["{1} binds when it's made, so a guildmate can't craft it for you."]="{1} становится персональным при создании, поэтому согильдиец не может сделать его для вас.",
 }

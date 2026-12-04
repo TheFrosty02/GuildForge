@@ -1923,7 +1923,8 @@ end
 function GF.sendRequest(r) addonSend(GF.requestPayload(r)) end
 -- A request's recipe as it's named here.
 function GF.requestName(r) return GF.recipeName(r.prof,r.tok) end
-function GF.canMakeRequest(r) return GF.knowsRecipe(r.prof,r.tok) end
+function GF.canMakeRequest(r) return GF.knowsRecipe(r.prof,r.tok) and not GF.requestIsBoP(r) end
+function GF.requestIsBoP(r) return GF.isBindOnPickup(recipeInfo and recipeInfo[r.prof] and recipeInfo[r.prof][r.tok]) end
 function GF.queueMyRequests()
   local list=GF.requestsOf(key())
   local ids={}
@@ -1942,6 +1943,10 @@ function GF.postRequest(prof,tok,qty,note)
   if not board or not craftable[prof] or type(tok)~='string' then log(T('Requests need a guild.'),true); return nil end
   if #GF.requestsOf(key())>=GF.REQUEST_MAX then
     log(T('You can have {1} open requests. Mark one done or cancel it first.',GF.REQUEST_MAX),true)
+    return nil
+  end
+  if GF.requestIsBoP({prof=prof,tok=tok}) then
+    log(T("{1} binds when it's made, so a guildmate can't craft it for you.",GF.recipeName(prof,tok)),true)
     return nil
   end
   GuildForgeDB.requestSeq=(GuildForgeDB.requestSeq or 0)+1
@@ -2094,6 +2099,18 @@ local function splitLink(link)
   if type(link)~='string' then return nil end
   local kind,id=link:match('^([ie])(%d+)$')
   return kind,tonumber(id)
+end
+-- Crafted items that bind when made can't be traded, so nobody else can make them for you. False until the
+-- game has loaded the item; GET_ITEM_INFO_RECEIVED redraws once it has.
+GF.bindCache={}
+function GF.isBindOnPickup(info)
+  local kind,id=splitLink(info and info.link)
+  if kind~='i' or not GetItemInfo then return false end
+  if GF.bindCache[id]~=nil then return GF.bindCache[id] end
+  local name,_,_,_,_,_,_,_,_,_,_,_,_,bind=GetItemInfo(id)
+  if not name then return false end
+  GF.bindCache[id]=(bind==1)
+  return GF.bindCache[id]
 end
 local function itemIcon(id)
   if not id then return nil end
@@ -2457,7 +2474,7 @@ function GF.professionData(prof,term)
   local filter=selectedCrafter[prof]
   local ui=GuildForgeDB and GuildForgeDB.ui or {}
   local matsOnly,onlineOnly=ui.matsOnly,ui.onlineOnly
-  local d={crafters=crafters,recipes=recipes,crafterCount=#crafters,recipeCount=#recipes,fc={},fr={},unknown={},unknownTotal=0,ready=0,filter=filter}
+  local d={crafters=crafters,recipes=recipes,crafterCount=#crafters,recipeCount=#recipes,fc={},fr={},bop={},bopTotal=0,unknown={},unknownTotal=0,ready=0,filter=filter}
   for _,c in ipairs(crafters) do
     if (term=='' or found(prof,term) or found(GF.professionLabel(prof),term) or found(c.character,term)) and (c.online or not onlineOnly) then
       d.fc[#d.fc+1]=c
@@ -2474,7 +2491,13 @@ function GF.professionData(prof,term)
     -- Online only: someone online (you included) can make it right now.
     local byOnline=not onlineOnly
     if onlineOnly then for _,c in ipairs(r.crafters) do if c.online then byOnline=true; break end end end
-    if byFilter and byOnline and GF.recipeMatches(r,prof,term) and (not matsOnly or (r.times or 0)>0) then d.fr[#d.fr+1]=r end
+    -- Bind on pickup goes in its own list: only its crafters can use it, so Have mats and Online only
+    -- (which are about getting it made) don't apply.
+    r.bop=GF.isBindOnPickup(r.info)
+    if r.bop then
+      d.bopTotal=d.bopTotal+1
+      if byFilter and GF.recipeMatches(r,prof,term) then d.bop[#d.bop+1]=r end
+    elseif byFilter and byOnline and GF.recipeMatches(r,prof,term) and (not matsOnly or (r.times or 0)>0) then d.fr[#d.fr+1]=r end
   end
   -- Recipes seen at trainers (or unlearned on Forever) that nobody in the guild has shared. A trainer names a
   -- recipe by its item and a profession window by its spell, so recipes that make an item someone in the guild
@@ -2502,6 +2525,7 @@ function GF.professionData(prof,term)
   end
   if ui.sortAZ then
     table.sort(d.fr,byName)
+    table.sort(d.bop,byName)
     table.sort(d.unknown,byName)
   else
     -- Lowest profession skill first: the skill a recipe needs (trainers), else where it turns gray (Forever's
@@ -2839,6 +2863,8 @@ function GF.addRequestRow(ctx,r)
     GF.setRowButton(b.b2,T('Give back'),true,T('Let someone else take it.'),function() GF.takeRequest(r,true) end)
   elseif r.takenBy then
     GF.setRowButton(b.b1,T('Taken'),false,T('{1} is making this.',displayName(r.takenBy)),nil)
+  elseif GF.requestIsBoP(r) then
+    GF.setRowButton(b.b1,T('Bind on pickup'),false,T("It binds when it's made, so it can't be traded. {1} can cancel it.",displayName(r.who)),nil)
   else
     local knows=GF.canMakeRequest(r)
     local why=not knows and T("You don't know this recipe.") or (not online and T('{1} is offline; take it when they are on.',displayName(r.who)))
@@ -3120,7 +3146,8 @@ update=function()
       local info=r.info or {}
       b.crafters:SetText('|cff808080'..(info.req and (T('Req {1}',info.req)..'  ·  ') or '')..T(info.source or 'Nobody yet')..'|r')
     end
-    b.mats:SetText((r.times or 0)>0 and ('|cff40ff40'..T('Mats ready')..(r.times>1 and (' x'..r.times) or '')..'|r') or '')
+    b.mats:SetText((r.times or 0)>0 and ('|cff40ff40'..T('Mats ready')..(r.times>1 and (' x'..r.times) or '')..'|r')
+      or (r.bop and ('|cff808080'..T('Bind on pickup')..'|r')) or '')
     b:SetScript('OnClick',function()
       releaseSearchFocus()
       if IsModifiedClick and IsModifiedClick('CHATLINK') then insertChatLink(r.info and r.info.link); return end
@@ -3138,6 +3165,7 @@ update=function()
       else
         GameTooltip:AddLine(T('Nobody in the guild has shared this recipe yet'),1,.5,.3)
       end
+      if r.bop then GameTooltip:AddLine(T("Binds when it's made: only the crafter can use it."),1,.5,.3,true) end
       GameTooltip:AddLine(T('Click for reagents, Shift-click to link'),.6,.6,.6)
       GameTooltip:Show()
     end)
@@ -3176,8 +3204,10 @@ update=function()
       addNote('|cffffd100'..T('Crafted by:')..'|r '..table.concat(list,', '),56)
     end
     local a=acquire('actions')
-    local target=GF.craftTarget(r)
-    if target then
+    local target=not r.bop and GF.craftTarget(r)
+    if r.bop and not r.mine then
+      a.b1:SetText(T('Bind on pickup')); a.b1:Disable(); GF.fitButton(a.b1)
+    elseif target then
       a.b1:SetText(T('Ask {1}',target.character)); a.b1:Enable(); GF.fitButton(a.b1)
     else
       a.b1:SetText(r.mine and T('You know this') or (#r.crafters>0 and T('No crafter online') or T('No crafter yet'))); a.b1:Disable(); GF.fitButton(a.b1)
@@ -3186,7 +3216,7 @@ update=function()
     a.b2:SetText(T('Add to list')); a.b2:Enable(); a.b2:Show(); GF.fitButton(a.b2)
     a.b2:SetScript('OnClick',function() releaseSearchFocus(); changeShopping(prof,r.key,1); update() end)
     local onList=GuildForgeDB.shopping[GF.shoppingKey(prof,r.key)]
-    if r.mine or not craftable[prof] then a.b3:Hide()
+    if r.mine or r.bop or not craftable[prof] then a.b3:Hide()
     else
       a.b3:SetText(T('Request')); a.b3:Enable(); a.b3:Show(); GF.fitButton(a.b3)
       a.b3:SetScript('OnClick',function() releaseSearchFocus(); GF.askRequest(prof,r.key,onList or 1) end)
@@ -3197,7 +3227,7 @@ update=function()
       end)
       a.b3:SetScript('OnLeave',GameTooltip_Hide)
     end
-    a.text:SetText(onList and T('On your shopping list: {1}',onList) or '')
+    a.text:SetText(onList and T('On your shopping list: {1}',onList) or (r.bop and not r.mine and T("Only its crafters can use it: it can't be traded.")) or '')
     place(a,28,56)
     -- Guild bank: ask for what your bags are missing, for as many as are on your shopping list (or one),
     -- or have it mailed straight to the crafter as a craft order.
@@ -3207,7 +3237,7 @@ update=function()
       local full=not items and (qty>1 and T('Your bags already hold the materials for {1}',qty) or T('Your bags already hold the materials'))
       local ba=acquire('bankActions')
       GF.setBankButton(ba.b1,T('Get mats from guild bank'),items,full,function() GF.bankRequest(items,T('for {1}× {2}',qty,r.name)); update() end)
-      if r.mine then ba.b2:Hide()
+      if r.mine or r.bop then ba.b2:Hide()
       else
         GF.setBankButton(ba.b2,T('Craft order via guild bank'),items,full or (not target and T('No crafter online to take the order')),
           function() GF.craftOrder(r,target,qty); update() end)
@@ -3254,6 +3284,7 @@ update=function()
           for i,c in ipairs(d.fc) do addCrafter(prof,c,i,true) end
           stripe=0
           for _,r in ipairs(d.fr) do addRecipe(prof,r) end
+          for _,r in ipairs(d.bop) do addRecipe(prof,r) end
           y=y+6
         end
       end
@@ -3349,13 +3380,20 @@ update=function()
     end
     addCooldownSection(prof..'|cooldowns',prof)
     if craftable[prof] or #d.recipes>0 then
-      local extra=GF.countText(#d.fr,#d.recipes)
+      local extra=GF.countText(#d.fr,#d.recipes-d.bopTotal)
       if d.filterName then extra=T('{1} only','|cffffd100'..d.filterName..'|r')..'  ·  '..extra end
       if addSection(prof..'|recipes',T('Recipes'),extra) then
         if #d.fr==0 then
           addNote(#d.recipes==0 and T('No recipes shared yet. Open the profession window on a character that knows it.') or T('No recipes match the current filters.'),16)
         end
         for _,r in ipairs(d.fr) do addRecipe(prof,r) end
+      end
+    end
+    if d.bopTotal>0 then
+      if addSection(prof..'|bop',T('Bind on pickup (crafter only)'),GF.countText(#d.bop,d.bopTotal),true) then
+        addNote(T("These bind when they're made, so only the crafter can use them. Guildmates can't make them for you."),16)
+        if #d.bop==0 then addNote(T('No recipes match the current filters.'),16) end
+        for _,r in ipairs(d.bop) do addRecipe(prof,r) end
       end
     end
     if craftable[prof] and not d.filter then

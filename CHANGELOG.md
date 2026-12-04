@@ -2,6 +2,11 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.4.2] - 2026-12-04
+
+### Changed
+- **Bind-on-pickup items can't be requested.** A crafted item that binds when it's made can't be traded, so a guildmate can't make it for you. Each profession now lists these in their own section at the bottom, **Bind on pickup (crafter only)**, closed by default. Expanded, they still show reagents and crafters, but no Ask, Request or guild bank craft order. The request board won't post one, and nobody can take an older one; its poster can cancel it. Enchants aren't affected.
+
 ## [1.4.1] - 2026-12-01
 
 ### Fixed
