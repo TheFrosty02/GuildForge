@@ -291,6 +291,41 @@ def test_trainer():
         check('trainer: Not known in guild draws as a plain list', False, str(e).splitlines()[0])
 
 
+TRAINER_SPELL_SETUP = r'''
+  -- Forever's trainer names each row's spell in its tooltip data. Both mortars make the same item, and the
+  -- spanner is named differently from what it makes.
+  SERVICES={
+    {'Goblin Mortar','Goblin Mortar',75}, {'The Mortar: Reloaded','Goblin Mortar',100},
+    {'Arclight Spanner','Spanner',50},
+  }
+  ITEM_NAMES[MOCK_ITEM('Spanner')]='Spanner'
+  function GetNumTrainerServices() return #SERVICES end
+  function GetTrainerServiceInfo(i) return SERVICES[i][1],'','unavailable' end
+  function GetTrainerServiceSkillLine() return 'Engineering' end
+  function GetTrainerServiceSkillReq(i) return 'Engineering',SERVICES[i][3],true end
+  function GetTrainerServiceNumReagents() return 0 end
+  function GetTrainerServiceIcon() return 1 end
+  function GetTrainerServiceItemLink(i) local n=SERVICES[i][2]; return '|Hitem:'..MOCK_ITEM(n)..'::|h['..n..']|h' end
+  C_TooltipInfo={GetTrainerService=function(i) return {id=MOCK_SPELL(SERVICES[i][1]),type=0} end}
+'''
+
+
+def test_trainer_spells():
+    p = Player('Arcbinky', ['Engineering', 150, 225], ['Goblin Mortar'], setup=TRAINER_SPELL_SETUP)
+    p.fire('PLAYER_LOGIN')
+    p.fire('TRADE_SKILL_SHOW')
+    run([p], steps=20)
+    p.fire('TRAINER_SHOW')
+    run([p], steps=5)
+    saved = p.lua.execute('''local out={} for tok,info in pairs(GuildForgeDB.recipeInfo.Engineering) do
+        if info.source=='Trainer' then out[#out+1]=tok:match('^%d+$') and 'spell' or tok end end
+      table.sort(out) return table.concat(out,', ')''')
+    check('trainer spells: Forever trainer recipes are saved by their spell', saved == 'spell, spell, spell', saved)
+    unknown = list(p.lua.globals().GF_TEST_unknown('Engineering').values())
+    check('trainer spells: a recipe making the same item as one you know still shows, named by its spell',
+          unknown == ['Arclight Spanner', 'The Mortar: Reloaded'], str(unknown))
+
+
 def test_profession_swap(offline):
     label = 'profession swap while the guildmate is ' + ('offline' if offline else 'online')
     a = Player('Arcbinky', ['First Aid', 9, 75], ['Linen Bandage'])
@@ -1502,6 +1537,7 @@ if __name__ == '__main__':
     test_sync('second player logs in later', realm="Nek'Rosh", late=True)
     test_reset()
     test_trainer()
+    test_trainer_spells()
     test_profession_swap(offline=False)
     test_profession_swap(offline=True)
     test_big_profession()

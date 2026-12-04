@@ -1525,6 +1525,18 @@ function GF.isRankUpgrade(name,prof,subText)
   if name==prof or GF.isRankWord(subText) then return true end
   return GF.isRankWord(name:match('^(%S+)%s')) or GF.isRankWord(name:match('%s(%S+)$'),true)
 end
+-- The spell trainer row i teaches, from Forever's tooltip data, or nil where the client doesn't say (Classic Era's
+-- trainer functions give only the name and the item). Secret values count as unknown.
+function GF.trainerSpell(i)
+  local get=C_TooltipInfo and C_TooltipInfo.GetTrainerService
+  if type(get)~='function' then return nil end
+  local ok,data=pcall(get,i)
+  if not ok or type(data)~='table' or isSecret(data) then return nil end
+  local id=data.id
+  if isSecret(id) then return nil end
+  id=tonumber(id)
+  return id and id>0 and id or nil
+end
 function GF.scanTrainer()
   if not (GetNumTrainerServices and GetTrainerServiceInfo) then return end
   local added=0
@@ -1538,9 +1550,9 @@ function GF.scanTrainer()
     if not craftable[prof] then localProf=reqSkill; prof=GF.englishProfession(reqSkill) end
     -- Rank upgrades are listed under the profession's own name with a rank as the subtext.
     if name and category~='header' and craftable[prof] and name~=localProf and not GF.isRankUpgrade(name,prof,subText) then
-      -- A trainer names a recipe by what it makes; one with no item or enchant can't be told apart by ID.
+      -- By the spell Forever's tooltip names, else by what it makes; one with neither can't be told apart by ID.
       local link=linkCode(GetTrainerServiceItemLink and GetTrainerServiceItemLink(i))
-      local tok=GF.recipeToken(nil,link)
+      local tok=GF.recipeToken(GF.trainerSpell(i),link)
       recipeInfo[prof]=recipeInfo[prof] or {}
       local info=tok and recipeInfo[prof][tok]
       if tok and not info then
@@ -2499,24 +2511,26 @@ function GF.professionData(prof,term)
       if byFilter and GF.recipeMatches(r,prof,term) then d.bop[#d.bop+1]=r end
     elseif byFilter and byOnline and GF.recipeMatches(r,prof,term) and (not matsOnly or (r.times or 0)>0) then d.fr[#d.fr+1]=r end
   end
-  -- Recipes seen at trainers (or unlearned on Forever) that nobody in the guild has shared. A trainer names a
-  -- recipe by its item and a profession window by its spell, so recipes that make an item someone in the guild
-  -- already crafts count as known, and one recipe listed both ways shows once.
-  local knownLinks,byLink={},{}
+  -- Recipes seen at trainers (or unlearned on Forever) that nobody in the guild has shared. A spell names one
+  -- recipe, so recipes saved by their spell stay apart even when they make the same item (Goblin Mortar and The
+  -- Mortar: Reloaded). A recipe saved by its item (a trainer that gave no spell) is matched by what it makes: it
+  -- counts as known when someone in the guild crafts that item, and shows once when it's also saved by spell.
+  local knownLinks,candidates={},{}
   for _,r in ipairs(recipes) do
     local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][r.key]
     if info and info.link then knownLinks[info.link]=true end
   end
-  for tok,info in pairs(recipeInfo and recipeInfo[prof] or {}) do
-    if not byKey[tok] and type(info)=='table' and info.source and not (info.link and knownLinks[info.link]) then
-      -- Of two IDs for one recipe, keep the spell's (it names the recipe, not just its item); else the lowest.
-      local k=info.link or tok
-      local best=byLink[k]
-      local isSpell,bestSpell=tok:match('^%d+$')~=nil,best and best:match('^%d+$')~=nil
-      if not best or (isSpell and not bestSpell) or (isSpell==bestSpell and tok<best) then byLink[k]=tok end
+  local infos=recipeInfo and recipeInfo[prof] or {}
+  for tok,info in pairs(infos) do
+    if type(info)=='table' and info.link and tok:match('^%d+$') then knownLinks[info.link]=true end
+  end
+  for tok,info in pairs(infos) do
+    if not byKey[tok] and type(info)=='table' and info.source
+      and (tok:match('^%d+$') or not (info.link and knownLinks[info.link])) then
+      candidates[tok]=tok
     end
   end
-  for _,tok in pairs(byLink) do
+  for _,tok in pairs(candidates) do
     local info=recipeInfo[prof][tok]
     d.unknownTotal=d.unknownTotal+1
     -- Nobody can share reagents for these, so skip the mat counting and leave them out of the filters.

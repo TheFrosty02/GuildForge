@@ -2,6 +2,11 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.4.3] - 2026-12-04
+
+### Fixed
+- **Not known in guild keeps recipes that make the same item apart.** On Forever, recipes seen at trainers are saved by the spell they teach, so Goblin Mortar and The Mortar: Reloaded both show, and each is named like the recipe, not like the item it makes. Classic Era trainers don't name the spell, so there they're still matched by the item or enchant they make.
+
 ## [1.4.2] - 2026-12-04
 
 ### Changed
