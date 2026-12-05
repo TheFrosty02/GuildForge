@@ -6,6 +6,7 @@ All notable changes to GuildForge are listed here.
 
 ### Fixed
 - **Not known in guild keeps recipes that make the same item apart.** On Forever, recipes seen at trainers are saved by the spell they teach, so Goblin Mortar and The Mortar: Reloaded both show, and each is named like the recipe, not like the item it makes. Classic Era trainers don't name the spell, so there they're still matched by the item or enchant they make.
+- **Trainer recipes from a guildmate show their item.** On Forever, a trainer recipe that arrives by its spell now gets the item it makes from your own game: the item's icon, quality color and tooltip in Not known in guild. Nothing extra is sent; if the game can't answer yet, GuildForge asks again when you open a profession window and after login.
 
 ## [1.4.2] - 2026-12-04
 

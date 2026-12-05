@@ -949,6 +949,31 @@ function GF.applyCatalog(prof,entry)
     info.source='Trainer'; info.req=info.req or GF.dec(req)
     requestUpdate()
   end
+  GF.fillTrainerItem(prof,tok)
+end
+-- A Forever guildmate's trainer names its recipes by spell, so they arrive without the item they make (the
+-- trainer list carries IDs only). Forever can look the item up itself, which gives the recipe the item's
+-- icon, quality color and tooltip. An empty answer (the game not ready yet) is tried again later: when a
+-- profession window opens, and after login. Recipes that make no item (enchants) keep their spell link.
+function GF.fillTrainerItem(prof,tok)
+  local info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][tok]
+  if type(info)~='table' or info.source~='Trainer' or info.itemChecked or info.link~=('e'..tostring(tok)) then return false end
+  local get=C_TradeSkillUI and C_TradeSkillUI.GetRecipeSchematic
+  if type(get)~='function' then return false end
+  local ok,schematic=pcall(get,tonumber(tok),false)
+  if not ok or type(schematic)~='table' then return false end
+  info.itemChecked=true
+  local item=schematic.outputItemID
+  item=not isSecret(item) and tonumber(item)
+  if not item or item<=0 then return false end
+  info.link='i'..item
+  requestUpdate()
+  return true
+end
+function GF.fillTrainerItems()
+  for prof,list in pairs(recipeInfo or {}) do
+    if type(list)=='table' then for tok in pairs(list) do GF.fillTrainerItem(prof,tok) end end
+  end
 end
 
 -- Profession cooldowns (Mooncloth, transmutes, Salt Shaker, and anything the trade window reports).
@@ -1475,6 +1500,8 @@ function GF.scanModernTradeSkill()
         -- needs, only the skill where it turns gray (maxTrivialLevel), which orders the list nearly the same.
         local link,reagents=GF.schematicDetails(recipeID)
         recipeInfo[prof][tok]={link=link,icon=info.icon,reagents=reagents,remote=true,source='Not learned',gray=tonumber(info.maxTrivialLevel)}
+      else
+        GF.fillTrainerItem(prof,tok)
       end
     end
   end
@@ -4098,6 +4125,7 @@ frame:SetScript('OnEvent',function(_,event,...)
     if not GuildForgeDB.settings.welcomeSeen then later(3,function() if not GuildForgeDB.settings.welcomeSeen then GF.openWelcome() end end) end
     -- Probe first so our name matches what guildmates see before the real sync goes out.
     later(2,function() addonSend('V|'..key()..'|'..VERSION); GF.legacyHello() end)
+    later(6,GF.fillTrainerItems)
     later(5,function()
       syncReady=true
       checkCooldowns()

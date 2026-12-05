@@ -326,6 +326,51 @@ def test_trainer_spells():
           unknown == ['Arclight Spanner', 'The Mortar: Reloaded'], str(unknown))
 
 
+RECEIVER_SCHEMATICS = r'''
+  -- Forever looks up what a recipe makes; until the game is ready it answers nothing.
+  SCHEMATIC_READY=false
+  C_TradeSkillUI={GetRecipeSchematic=function(id)
+    if not SCHEMATIC_READY then return nil end
+    local out={[MOCK_SPELL('Goblin Mortar')]=MOCK_ITEM('Goblin Mortar'),[MOCK_SPELL('The Mortar: Reloaded')]=MOCK_ITEM('Goblin Mortar'),
+      [MOCK_SPELL('Arclight Spanner')]=MOCK_ITEM('Spanner')}
+    return {outputItemID=out[id],reagentSlotSchematics={}}
+  end}
+'''
+
+
+def test_trainer_spells_received():
+    roster = "ROSTER={{'Arc Binky',true},{'Krystal Clear',true}}"
+    realm = 'CAMWOW US2 Realm 1 PvE'
+    a = Player('Arc', ['Engineering', 150, 225], ['Goblin Mortar'], realm, setup=roster + TRAINER_SPELL_SETUP, surname='Binky')
+    b = Player('Krystal', ['Tailoring', 10, 75], ['Bolt of Linen Cloth'], realm, setup=roster + RECEIVER_SCHEMATICS, surname='Clear')
+    for p in (a, b):
+        p.fire('PLAYER_LOGIN')
+        p.fire('TRADE_SKILL_SHOW')
+    run([a, b], steps=40)
+    a.fire('TRAINER_SHOW')
+    run([a, b], steps=40)
+    links = """(function() local out={} for tok,info in pairs(GuildForgeDB.recipeInfo.Engineering or {}) do
+      if info.source=='Trainer' then out[#out+1]=GF_NS.recipeName('Engineering',tok)..'='..(info.link:sub(1,1)=='i' and
+        (GetItemInfo(tonumber(info.link:sub(2))) or info.link) or 'spell') end end
+      table.sort(out) return table.concat(out,', ') end)()"""
+    before = b.lua.eval(links)
+    # The game answers later (a profession window opens, or the pass after login): the items fill in.
+    b.lua.globals().SCHEMATIC_READY = True
+    b.lua.execute('GF_NS.fillTrainerItems()')
+    after = b.lua.eval(links)
+    unknown = sorted(b.lua.globals().GF_TEST_unknown('Engineering').values())
+    check('trainer spells: a guildmate fills in the item each recipe makes, once the game can say',
+          # Goblin Mortar already has its item: Arc knows it and shared its details.
+          before == 'Arclight Spanner=spell, Goblin Mortar=Goblin Mortar, The Mortar: Reloaded=spell'
+          and after == 'Arclight Spanner=Spanner, Goblin Mortar=Goblin Mortar, The Mortar: Reloaded=Goblin Mortar'
+          and unknown == ['Arclight Spanner', 'The Mortar: Reloaded'], '%s | %s | %s' % (before, after, unknown))
+    # A recipe that makes no item (an enchant) keeps its spell link and isn't asked about again.
+    kept = b.lua.eval("""(function() GuildForgeDB.recipeInfo.Enchanting=GuildForgeDB.recipeInfo.Enchanting or {}
+      GuildForgeDB.recipeInfo.Enchanting['7418']={link='e7418',source='Trainer',remote=true,reagents={}}
+      GF_NS.fillTrainerItems() local i=GuildForgeDB.recipeInfo.Enchanting['7418']
+      return i.link..'|'..tostring(i.itemChecked) end)()""")
+    check('trainer spells: an enchant keeps its spell link', kept == 'e7418|true', kept)
+
 def test_profession_swap(offline):
     label = 'profession swap while the guildmate is ' + ('offline' if offline else 'online')
     a = Player('Arcbinky', ['First Aid', 9, 75], ['Linen Bandage'])
@@ -1538,6 +1583,7 @@ if __name__ == '__main__':
     test_reset()
     test_trainer()
     test_trainer_spells()
+    test_trainer_spells_received()
     test_profession_swap(offline=False)
     test_profession_swap(offline=True)
     test_big_profession()
