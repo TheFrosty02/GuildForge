@@ -795,7 +795,7 @@ GUILD_BANK = r'''
 '''
 BANK_HELPERS = r'''
   BAGS={[2589]=3}
-  function GetItemCount(id) return BAGS[id] or 0 end
+  function GetItemCount(id,bank) return (BAGS[id] or 0)+(bank and PERSONAL or 0) end
   WHISPERS={}
   C_ChatInfo.SendChatMessage=function(m,_,_,to) WHISPERS[#WHISPERS+1]={m=m,to=to} end
   TIPS={}
@@ -993,6 +993,27 @@ def test_guild_bank_requests():
     _, buttons = g.GF_TEST_view()
     check('guild bank: no craft order for a recipe you know', 'Get mats from guild bank' in buttons
           and 'Craft order via guild bank' not in buttons, str(list(buttons)))
+    a.lua.execute('''
+      local gf=GF_NS
+      gf.switchList(2)
+      assert(not next(GuildForgeDB.shopping))
+      GuildForgeDB.shopping['Tailoring|'..MOCK_SPELL('Bolt of Linen Cloth')]=6
+      gf.clearList()
+      gf.switchList(1)
+      gf.initDB()
+      assert(gf.supplyPlan().ask[2589]==7)
+      PERSONAL=4
+      GuildForgeDB.usePersonalBank=true
+      local plan=gf.supplyPlan()
+      assert(plan.bank==4 and plan.ask[2589]==3 and plan.packed==3)
+      GuildForgeDB.usePersonalBank=false
+      assert(not gf.samePlan(plan,gf.supplyPlan()))
+      gf.switchList(2)
+      gf.restoreList()
+      assert(gf.supplyPlan().ask[2589]==3)
+      gf.switchList(1)
+    ''')
+    check('three shopping lists preserve quantities and undo stays with its list', g.GuildForgeDB.shoppingSlot == 1)
 
 
 NEWS_HELPERS = r"""

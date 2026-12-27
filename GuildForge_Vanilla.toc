@@ -1,6 +1,6 @@
 ## Interface: 11509
 ## Title: |cffe7c483GuildForge|r
-## Notes: Guild professions, recipes with reagents, craft requests, shopping list, cooldowns and item tooltips
+## Notes: Guild professions, recipes with reagents, craft requests, crafting kits, named lists, cooldowns and item tooltips
 ## Author: TheFrosty02, Kota150
 ## Version: @project-version@
 ## X-Curse-Project-ID: 1780823

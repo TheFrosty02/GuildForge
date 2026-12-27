@@ -2,6 +2,32 @@
 
 All notable changes to GuildForge are listed here.
 
+## [1.5.0] - 2026-12-27
+
+### Reusable crafting kits
+
+Open `/gf shopping`. The three list cards show how many crafts each list could make from the same bags. Each card is an independent estimate. The selected list has a material bar with green for packed stock, blue for personal withdrawals, purple for incoming requests and orange for the remaining shortage.
+
+Choose **Save kit** to store the current quantities and recipe priority in that slot. The ×1, ×2, ×5 and ×10 buttons replace the active list from this saved base. For example, switching from ×5 to ×2 leaves two batches. **Replace kit** saves a new base. **Undo** reverses the most recent kit operation in that slot during the current session, before manual edits.
+
+**Review in GuildHold** opens the selected list in Crafting mode. Switch to Combined to add Village Command hunts and personal supplies. Saving or scaling a kit doesn't request anything.
+
+### Craft priorities and named lists
+
+Use `/gf list 2 Raid Night` to name and open a list. Use `/gf list 2` to switch to it or `/gf list 2 -` to restore its default name. Hover over any slot to see its name and recipe count.
+
+Click a recipe on the shopping list to give it first use of your bag materials. Click it again to clear that preference. The other recipes draw from what remains in alphabetical order. Searching leaves this allocation unchanged. Hold Shift while pressing **+** or **−** to change the quantity by five.
+
+The ready count includes only complete crafts with known materials. Bank withdrawals and pending deliveries appear separately. Village Command can preview a list linked to an event without switching the active list.
+
+### Shopping lists and supply planning
+
+Type `/gf shopping` to switch between three saved lists. Your current list starts in slot 1. Adding a recipe and inspecting item tooltips use the selected list. **Undo clear** recovers the last cleared contents of an empty slot.
+
+The supply plan separates packed materials, personal bank withdrawals, pending deliveries and the remaining shortage. **Include my bank** counts stock reported by the game. Only items in your bags count as packed. Incomplete recipes are flagged.
+
+With GuildHold 1.1, preview each source and what to gather elsewhere. The shopping list deducts open and approved requests addressed to you, even if they were placed for another purpose. Mailed items stop counting until collected. Review the plan before requesting. Guild rules and available stock can still limit fulfillment.
+
 ## [1.4.3] - 2026-12-04
 
 ### Fixed

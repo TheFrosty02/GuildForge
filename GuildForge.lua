@@ -208,7 +208,11 @@ end
 -- requestUpdate: guild data changed (rebuild cached profession data and the tooltip index); requestRedraw: only
 -- bags/time changed.
 GF.dataVersion=0
-local function requestUpdate() updatePending=true; indexDirty=true; GF.dataVersion=GF.dataVersion+1 end
+GF.listeners={}
+local function requestUpdate()
+  updatePending=true; indexDirty=true; GF.dataVersion=GF.dataVersion+1
+  for fn in pairs(GF.listeners) do pcall(fn) end
+end
 local function requestRedraw() updatePending=true end
 local scanRecipes, queueRecipes
 local db, recipeInfo, lastBroadcast= nil, nil, 0
@@ -391,6 +395,12 @@ function GF.initDB()
   GuildForgeDB.minimap=GuildForgeDB.minimap or {angle=200,hide=false}
   GuildForgeDB.ui=GuildForgeDB.ui or {}
   GuildForgeDB.shopping=GuildForgeDB.shopping or {}
+  GuildForgeDB.shoppingSlot=GuildForgeDB.shoppingSlot or 1
+  GuildForgeDB.kits=GuildForgeDB.kits or {}
+  GuildForgeDB.listNames=GuildForgeDB.listNames or {}
+  GuildForgeDB.priorityRecipe=GuildForgeDB.priorityRecipe or {}
+  GuildForgeDB.otherLists=GuildForgeDB.otherLists or {}
+  GuildForgeDB.clearedLists=GuildForgeDB.clearedLists or {}
   GuildForgeDB.settings=GuildForgeDB.settings or {}
   -- Profession names learned on this client language, kept so the next login finds them before any window opens.
   GuildForgeDB.professionNames=GuildForgeDB.professionNames or {}
@@ -2189,11 +2199,12 @@ end
 -- How many times the recipe can be made from your bags; nil when reagents are unknown.
 local function craftableTimes(info)
   if not info or not info.reagents or #info.reagents==0 then return nil end
-  local times=math.huge
+  local times,costs=math.huge,{}
   for _,r in ipairs(info.reagents) do
-    if not r.id and not r.name then return nil end
-    local bags=bagCount(r)
-    times=math.min(times,math.floor(bags/math.max(1,r.n or 1)))
+    local key=r.id or r.name
+    if not key then return nil end
+    costs[key]=(costs[key] or 0)+math.max(1,r.n or 1)
+    times=math.min(times,math.floor(bagCount(r)/costs[key]))
   end
   return times
 end
@@ -2263,8 +2274,12 @@ end
 function GF.bankMissing(list)
   local items,any={},false
   for _,n in ipairs(list) do
-    local id,short=n.reagent.id,n.need-(bagCount(n.reagent))
-    if id and short>0 then items[id]=(items[id] or 0)+short; any=true end
+    local id=n.reagent.id
+    if id then items[id]=(items[id] or 0)+n.need end
+  end
+  for id,need in pairs(items) do
+    local short=need-bagCount({id=id})
+    if short>0 then items[id]=short; any=true else items[id]=nil end
   end
   return any and items or nil
 end
@@ -2319,29 +2334,101 @@ function GF.craftOrder(r,target,qty)
   return made
 end
 -- Shopping list: recipes you plan to craft (by profession and recipe ID), combined into the mats you still need.
+-- Keep the active list in the original field for existing installs and tooltips.
+-- Only inactive lists live in otherLists, so saved data never relies on table aliases.
+-- Each slot keeps a base batch. Scaling always starts from that snapshot, never from a
+-- previous multiplier. A one-step undo protects both the list and its last saved kit.
+function GF.kitAction(action)
+  local d=GuildForgeDB
+  local slot=d.shoppingSlot
+  local kit=d.kits[slot]
+  local function copy(items,multiple)
+    local out={}
+    for key,n in pairs(items) do out[key]=n*(multiple or 1) end
+    return out
+  end
+  GF.kitUndo=GF.kitUndo or {}
+  if action=='undo' then
+    local last=GF.kitUndo[slot]
+    if not last then return false end
+    d.shopping,d.priorityRecipe[slot],d.kits[slot]=last.items,last.priority,last.kit
+    GF.kitUndo[slot]=nil
+  else
+    if action=='save' then
+      if not next(d.shopping) then return false end
+    elseif not kit or (action~=1 and action~=2 and action~=5 and action~=10) then return false end
+    GF.kitUndo[slot]={items=copy(d.shopping),priority=d.priorityRecipe[slot],kit=kit}
+    if action=='save' then
+      d.kits[slot]={items=copy(d.shopping),priority=d.priorityRecipe[slot]}
+    else
+      d.shopping=copy(kit.items,action)
+      d.priorityRecipe[slot]=kit.priority
+    end
+  end
+  requestUpdate()
+  return true
+end
+function GF.switchList(slot)
+  local d=GuildForgeDB
+  if slot==d.shoppingSlot or (slot~=1 and slot~=2 and slot~=3) then return end
+  d.otherLists[d.shoppingSlot]=d.shopping
+  d.shopping=d.otherLists[slot] or {}
+  d.otherLists[slot]=nil
+  d.shoppingSlot=slot
+  requestUpdate()
+end
+function GF.clearList()
+  local d=GuildForgeDB
+  if not next(d.shopping) then return end
+  if GF.kitUndo then GF.kitUndo[d.shoppingSlot]=nil end
+  d.clearedLists[d.shoppingSlot]=d.shopping
+  d.shopping={}
+  requestUpdate()
+end
+function GF.restoreList()
+  local d=GuildForgeDB
+  if next(d.shopping) or not d.clearedLists[d.shoppingSlot] then return end
+  d.shopping=d.clearedLists[d.shoppingSlot]
+  d.clearedLists[d.shoppingSlot]=nil
+  requestUpdate()
+end
 function GF.shoppingKey(prof,tok) return prof..'|'..tok end
 local function changeShopping(prof,tok,delta)
   local list=GuildForgeDB.shopping
   local k=GF.shoppingKey(prof,tok)
+  if GF.kitUndo then GF.kitUndo[GuildForgeDB.shoppingSlot]=nil end
   local qty=(list[k] or 0)+delta
   list[k]=qty>0 and qty or nil
+  local d=GuildForgeDB
+  if qty<=0 and d.priorityRecipe[d.shoppingSlot]==k then d.priorityRecipe[d.shoppingSlot]=nil end
   requestUpdate()
 end
-local function shoppingEntries()
+local function shoppingEntries(slot)
   local entries={}
-  for k,qty in pairs(GuildForgeDB and GuildForgeDB.shopping or {}) do
+  local d=GuildForgeDB
+  if not d then return entries end
+  slot=slot or d.shoppingSlot
+  local list=slot==d.shoppingSlot and d.shopping or d.otherLists[slot]
+  for k,qty in pairs(list or {}) do
     local prof,tok=k:match('^([^|]+)|(.+)$')
     if prof then
       entries[#entries+1]={prof=prof,key=tok,name=GF.recipeName(prof,tok),qty=qty,info=recipeInfo and recipeInfo[prof] and recipeInfo[prof][tok]}
     end
   end
-  table.sort(entries,function(a,b) if a.name~=b.name then return a.name<b.name end return a.key<b.key end)
+  local first=d.priorityRecipe and d.priorityRecipe[slot]
+  for _,e in ipairs(entries) do e.first=GF.shoppingKey(e.prof,e.key)==first end
+  table.sort(entries,function(a,b)
+    if a.first~=b.first then return a.first end
+    if a.name~=b.name then return a.name<b.name end
+    if a.prof~=b.prof then return a.prof<b.prof end
+    return a.key<b.key
+  end)
   return entries
 end
 -- Combined reagent needs keyed by item id, plus a display order.
-function GF.shoppingNeeds()
+function GF.shoppingNeeds(entries)
   local needs,order={},{}
-  for _,e in ipairs(shoppingEntries()) do
+  for _,e in ipairs(entries or shoppingEntries()) do
     for _,r in ipairs(e.info and e.info.reagents or {}) do
       local k=r.id
       if k then
@@ -2354,6 +2441,130 @@ function GF.shoppingNeeds()
   table.sort(order,function(a,b) return reagentName(a.reagent)<reagentName(b.reagent) end)
   return needs,order
 end
+function GF.listTitle(slot)
+  return GuildForgeDB.listNames[slot] or T('List {1}',slot)
+end
+function GF.togglePriority(prof,tok)
+  local d=GuildForgeDB
+  local k=GF.shoppingKey(prof,tok)
+  if not d.shopping[k] then return end
+  if GF.kitUndo then GF.kitUndo[d.shoppingSlot]=nil end
+  if d.priorityRecipe[d.shoppingSlot]==k then d.priorityRecipe[d.shoppingSlot]=nil
+  else d.priorityRecipe[d.shoppingSlot]=k end
+  requestUpdate()
+end
+-- Allocate complete crafts only. An incomplete recipe must not consume a shared stack.
+function GF.allocateCrafts(entries,plan)
+  local left={}
+  for _,line in ipairs(plan.lines) do left[line.id]=line.packed end
+  plan.crafts,plan.ready,plan.totalCrafts={},0,0
+  for _,e in ipairs(entries) do
+    local mats=e.info and e.info.reagents
+    local costs,known={},mats and #mats>0
+    for _,r in ipairs(mats or {}) do
+      if not r.id or (r.n or 1)<=0 then known=false
+      else costs[r.id]=(costs[r.id] or 0)+(r.n or 1) end
+    end
+    plan.totalCrafts=plan.totalCrafts+e.qty
+    if known then
+      local n=e.qty
+      for id,cost in pairs(costs) do n=math.min(n,math.floor((left[id] or 0)/cost)) end
+      for id,cost in pairs(costs) do left[id]=left[id]-n*cost end
+      plan.crafts[GF.shoppingKey(e.prof,e.key)]=n
+      plan.ready=plan.ready+n
+    else plan.unknown=plan.unknown+1 end
+  end
+end
+-- Keep stock in bags separate from expected deliveries. A pending request is not craftable.
+function GF.supplyPlan(localOnly,slot)
+  local entries=shoppingEntries(slot)
+  local api
+  if not localOnly and #entries>0 then api=GF.bankAPI() end
+  local incoming={}
+  if api and api.Incoming then
+    local ok,counts=pcall(api.Incoming)
+    if ok and type(counts)=='table' then incoming=counts end
+  elseif api and api.Work then
+    local ok,work=pcall(api.Work)
+    if ok and work then incoming=work.incoming or {} end
+  end
+  local plan={slot=slot or GuildForgeDB.shoppingSlot,lines={},ask={},recipes=#entries,unknown=0,
+    need=0,packed=0,bank=0,pending=0,short=0}
+  local _,order=GF.shoppingNeeds(entries)
+  for _,entry in ipairs(order) do
+    local r,n=entry.reagent,entry.need
+    local bags,personal=bagCount(r)
+    local packed=math.min(n,bags)
+    local bank=GuildForgeDB.usePersonalBank and math.min(personal,n-packed) or 0
+    local pending=math.min(incoming[r.id] or 0,n-packed-bank)
+    local short=n-packed-bank-pending
+    if short>0 then plan.ask[r.id]=short end
+    plan.need=plan.need+n
+    plan.packed=plan.packed+packed
+    plan.bank=plan.bank+bank
+    plan.pending=plan.pending+pending
+    plan.short=plan.short+short
+    plan.lines[#plan.lines+1]={id=r.id,name=reagentName(r),need=n,packed=packed,bags=bags,
+      bank=bank,pending=pending,short=short}
+  end
+  plan.title=GF.listTitle(plan.slot)
+  GF.allocateCrafts(entries,plan)
+  if api and api.Plan and next(plan.ask) then
+    local ok,bundles,missing=pcall(api.Plan,plan.ask)
+    if ok then plan.bundles,plan.missing=bundles,missing end
+  end
+  return plan
+end
+
+-- Compare IDs and quantities, not localized names or unspecified table order.
+function GF.samePlan(a,b)
+  local function same(x,y)
+    for id,n in pairs(x) do if y[id]~=n then return false end end
+    for id,n in pairs(y) do if x[id]~=n then return false end end
+    return true
+  end
+  if a.slot~=b.slot or not same(a.ask,b.ask) or #(a.bundles or {})~=#(b.bundles or {}) then return false end
+  for i,old in ipairs(a.bundles or {}) do
+    local new=b.bundles[i]
+    if old.bank~=new.bank or not same(old.items,new.items) then return false end
+  end
+  return true
+end
+
+-- Detached summaries for Village Command. No SavedVariables or request records are shared.
+GuildForgeAPI={version=3,SupplyPlan=GF.supplyPlan}
+function GuildForgeAPI.RegisterCallback(fn)
+  if type(fn)=='function' then GF.listeners[fn]=true end
+end
+function GuildForgeAPI.PlanFor(slot)
+  if slot==1 or slot==2 or slot==3 then return GF.supplyPlan(false,slot) end
+end
+function GuildForgeAPI.Lists()
+  local d=GuildForgeDB
+  local out={}
+  for slot=1,3 do
+    local active=slot==d.shoppingSlot
+    local n=0
+    for _ in pairs((active and d.shopping or d.otherLists[slot]) or {}) do n=n+1 end
+    out[slot]={title=GF.listTitle(slot),active=active,recipes=n}
+  end
+  return out
+end
+function GuildForgeAPI.OpenList(slot)
+  GF.switchList(slot)
+  SlashCmdList.GUILDFORGE('shopping')
+end
+function GuildForgeAPI.Work()
+  local list={}
+  for _,r in ipairs(GF.allRequests()) do
+    local taken=r.takenBy==key()
+    if taken or (r.who~=key() and not r.takenBy and GF.canMakeRequest(r)) then
+      list[#list+1]={taken=taken,name=GF.requestName(r),qty=r.qty,who=displayName(r.who),prof=GF.professionLabel(r.prof)}
+    end
+  end
+  return list
+end
+
 -- Item tooltips: who in the guild crafts an item, which recipes use it, and shopping-list needs.
 function GF.buildIndex()
   recipeIndex={craftedBy={},usedIn={}}
@@ -2738,6 +2949,57 @@ factories.reagent=function()
   addHighlight(b,.25)
   return b
 end
+factories.listTabs=function()
+  local f=CreateFrame('Frame',nil,scrollContent)
+  f:SetHeight(60); f.cards={}
+  for i=1,3 do
+    local b=CreateFrame('Button',nil,f)
+    b:SetPoint('TOPLEFT',(i-1)*214,0); b:SetSize(208,58)
+    b.bg=b:CreateTexture(nil,'BACKGROUND'); b.bg:SetAllPoints()
+    b.title=fontString(b,'GameFontNormal'); b.title:SetPoint('TOPLEFT',9,-8); b.title:SetWidth(190)
+    b.status=fontString(b,'GameFontHighlightSmall'); b.status:SetPoint('TOPLEFT',9,-27); b.status:SetWidth(190)
+    b.progress=CreateFrame('StatusBar',nil,b); b.progress:SetSize(190,5); b.progress:SetPoint('BOTTOMLEFT',9,7)
+    b.progress:SetStatusBarTexture('Interface\\TargetingFrame\\UI-StatusBar')
+    local bg=b.progress:CreateTexture(nil,'BACKGROUND'); bg:SetAllPoints(); bg:SetColorTexture(0,0,0,.65)
+    addHighlight(b)
+    f.cards[i]=b
+  end
+  return f
+end
+factories.kit=function()
+  local f=CreateFrame('Frame',nil,scrollContent)
+  f:SetHeight(26)
+  f.save=smallButton(f,'',138); f.save:SetPoint('LEFT',0,0)
+  f.scale={}
+  for i,n in ipairs({1,2,5,10}) do
+    local b=smallButton(f,'×'..n,44); b:SetPoint('LEFT',142+(i-1)*48,0)
+    b:SetScript('OnClick',function() GF.kitAction(n); update() end)
+    f.scale[i]=b
+  end
+  f.undo=smallButton(f,'',98); f.undo:SetPoint('LEFT',336,0)
+  f.review=smallButton(f,'',188); f.review:SetPoint('LEFT',438,0)
+  f.save:SetScript('OnClick',function() GF.kitAction('save'); update() end)
+  f.undo:SetScript('OnClick',function() GF.kitAction('undo'); update() end)
+  f.review:SetScript('OnClick',function()
+    local api=GuildBankToonsAPI
+    if api and api.OpenSupplies then api.OpenSupplies('craft',GuildForgeDB.shoppingSlot) end
+  end)
+  return f
+end
+factories.matMeter=function()
+  local f=CreateFrame('Frame',nil,scrollContent)
+  f:SetHeight(37)
+  f.title=fontString(f,'GameFontNormal'); f.title:SetPoint('TOPLEFT',2,-2); f.title:SetWidth(260)
+  f.info=fontString(f,'GameFontHighlightSmall','RIGHT'); f.info:SetPoint('TOPRIGHT',-8,-2); f.info:SetWidth(358)
+  f.segments={}
+  local bg=f:CreateTexture(nil,'BACKGROUND'); bg:SetSize(622,9); bg:SetPoint('BOTTOMLEFT',2,5); bg:SetColorTexture(0,0,0,.55)
+  for i,c in ipairs({{.28,.81,.47},{.36,.69,1},{.69,.53,.97},{1,.55,.21}}) do
+    local strip=f:CreateTexture(nil,'ARTWORK'); strip:SetHeight(9)
+    strip:SetColorTexture(c[1],c[2],c[3],1); f.segments[i]=strip
+  end
+  return f
+end
+
 factories.actions=function()
   local f=CreateFrame('Frame',nil,scrollContent)
   f:SetHeight(26)
@@ -2984,13 +3246,13 @@ function GF.drawHome(ctx)
     elseif not r.takenBy and GF.canMakeRequest(r) then canMake[#canMake+1]=r end
   end
   local entries=shoppingEntries()
-  local _,order=GF.shoppingNeeds()
+  local plan=GF.supplyPlan(true)
   local missing=0
-  for _,n in ipairs(order) do if bagCount(n.reagent)<n.need then missing=missing+1 end end
+  for _,line in ipairs(plan.lines) do if line.packed<line.need then missing=missing+1 end end
   GF.addLinkCard(ctx,'Requests',T('Request Board'),T('{1} open',open)..(#canMake>0 and ('  |cffa0a0a0·|r  |cff40ff40'..T('{1} you can make',#canMake)..'|r') or '')..
     (mineOpen>0 and ('  |cffa0a0a0·|r  '..T('{1} yours',mineOpen)) or ''))
   GF.addLinkCard(ctx,'Shopping',T('Shopping List'),#entries==0 and ('|cffa0a0a0'..T('empty')..'|r') or
-    (T('{1} recipes',#entries)..'  |cffa0a0a0·|r  '..(missing>0 and ('|cffff5a5a'..T('{1} materials still needed',missing)..'|r') or ('|cff40ff40'..T('all gathered')..'|r'))))
+    (T('{1} recipes',#entries)..'  |cffa0a0a0·|r  '..(plan.unknown>0 and T('Incomplete data') or missing>0 and ('|cffff5a5a'..T('{1} materials still needed',missing)..'|r') or ('|cff40ff40'..T('all gathered')..'|r'))))
   if #canMake>0 and ctx.addSection('home|canmake',T('Requests you can make'),tostring(#canMake)) then
     for i=1,math.min(5,#canMake) do GF.addRequestRow(ctx,canMake[i]) end
     if #canMake>5 then ctx.addNote('|cffa0a0a0'..T('and {1} more on the Request Board',#canMake-5)..'|r',16) end
@@ -3335,36 +3597,110 @@ update=function()
     headerTitle:SetText(T('Guild Professions'))
     headerSub:SetText(T('{1} crafter entries',totalCrafters)..'  ·  '..T('{1} recipes shared',totalRecipes)..'  ·  '..T('{1} online with GuildForge',#activeUsers()))
   elseif selected=='Shopping' then
+    local plan=GF.supplyPlan()
+    local tabs=acquire('listTabs')
+    for slot,b in ipairs(tabs.cards) do
+      local active=plan.slot==slot
+      local summary=active and plan or GF.supplyPlan(true,slot)
+      b.bg:SetColorTexture(active and .32 or .09,active and .22 or .08,.06,.86)
+      b.title:SetText((active and '|cffffd100' or '|cffcebea5')..slot..'   '..summary.title..'|r')
+      b.status:SetText(summary.recipes==0 and T('empty') or T('{1}/{2} crafts ready',summary.ready,summary.totalCrafts))
+      b.progress:SetMinMaxValues(0,math.max(1,summary.totalCrafts))
+      b.progress:SetValue(summary.ready)
+      b.progress:SetStatusBarColor(.27,.84,.49)
+      b:SetScript('OnEnter',function(self)
+        GameTooltip:SetOwner(self,'ANCHOR_RIGHT')
+        GameTooltip:AddLine(summary.title,1,.82,0)
+        GameTooltip:AddLine(T('{1} recipes',summary.recipes),1,1,1)
+        GameTooltip:AddLine(T('{1} of {2} in bags',summary.packed,summary.need),.65,.85,1)
+        GameTooltip:Show()
+      end)
+      b:SetScript('OnLeave',GameTooltip_Hide)
+      b:SetScript('OnClick',function() GF.switchList(slot); searchBox:SetText(''); update() end)
+    end
+    place(tabs,64,4)
+    local kit=acquire('kit')
+    local saved=GuildForgeDB.kits[plan.slot]
+    kit.save:SetText(saved and T('Replace kit') or T('Save kit'))
+    kit.undo:SetText(T('Undo'))
+    kit.review:SetText(T('Review in GuildHold'))
+    kit.review:SetShown(GuildBankToonsAPI and type(GuildBankToonsAPI.OpenSupplies)=='function' or false)
+    if plan.recipes>0 then kit.save:Enable() else kit.save:Disable() end
+    if GF.kitUndo and GF.kitUndo[plan.slot] then kit.undo:Enable() else kit.undo:Disable() end
+    for _,b in ipairs(kit.scale) do if saved then b:Enable() else b:Disable() end end
+    place(kit,28,8)
+    addNote(T('Save a base kit, then replace this list with 1, 2, 5 or 10 batches.'),12)
+    local meter=acquire('matMeter')
+    meter.title:SetText('|cff58db83'..T('{1} of {2} in bags',plan.packed,plan.need)..'|r')
+    meter.info:SetText(T('{1} to withdraw · {2} requested · {3} left','|cff67bcff'..plan.bank..'|r','|cffc293ff'..plan.pending..'|r','|cffff994a'..plan.short..'|r'))
+    local x=0
+    for i,n in ipairs({plan.packed,plan.bank,plan.pending,plan.short}) do
+      local w=n*622/math.max(1,plan.need)
+      local strip=meter.segments[i]
+      strip:ClearAllPoints(); strip:SetPoint('BOTTOMLEFT',2+x,5); strip:SetWidth(math.max(.1,w)); strip:SetShown(w>0)
+      x=x+w
+    end
+    place(meter,40,8)
     local entries={}
     for _,e in ipairs(shoppingEntries()) do
       if not searching or found(e.name,term) or found(e.prof,term) or found(GF.professionLabel(e.prof),term) then entries[#entries+1]=e end
     end
+    addNote(T('Click a recipe to prioritize it. Shift + or − changes five. Rename with /gf list 1 Name.'),12)
     if addSection('shop|recipes',T('Recipes to craft'),T('{1} recipes',#entries)) then
       if #entries==0 then addNote(T('Your shopping list is empty. Expand any recipe and click "{1}".',T('Add to list')),16) end
       for _,e in ipairs(entries) do
         local b=acquire('shopItem')
         nextStripe(b.stripe,.045)
         b.icon:SetTexture(GF.recipeIcon(e.prof,e.info))
-        b.name:SetText(GF.recipeLabel(e.name,e.info))
+        b.name:SetText((e.first and '|cffffd100> |r' or '')..GF.recipeLabel(e.name,e.info))
         b.prof:SetText(GF.professionLabel(e.prof))
-        local times=craftableTimes(e.info)
-        b.status:SetText(times==nil and ('|cff808080'..T('Reagents unknown')..'|r') or (times>=e.qty and ('|cff40ff40'..T('Mats ready')..'|r') or ('|cffff5a5a'..T('Missing mats')..'|r')))
+        local times=plan.crafts[GF.shoppingKey(e.prof,e.key)]
+        b.status:SetText(times==nil and ('|cff808080'..T('Reagents unknown')..'|r') or (times>=e.qty and ('|cff40ff40'..T('Mats ready')..'|r') or (times>0 and ('|cffffd100'..times..' / '..e.qty..'|r') or ('|cffff5a5a'..T('Missing mats')..'|r'))))
         b.qty:SetText('x'..e.qty)
-        b.minus:SetScript('OnClick',function() changeShopping(e.prof,e.key,-1); update() end)
-        b.plus:SetScript('OnClick',function() changeShopping(e.prof,e.key,1); update() end)
+        b.minus:SetScript('OnClick',function() changeShopping(e.prof,e.key,IsShiftKeyDown and IsShiftKeyDown() and -5 or -1); update() end)
+        b.plus:SetScript('OnClick',function() changeShopping(e.prof,e.key,IsShiftKeyDown and IsShiftKeyDown() and 5 or 1); update() end)
         b.remove:SetScript('OnClick',function() changeShopping(e.prof,e.key,-e.qty); update() end)
         b:SetScript('OnEnter',function(self) if GF.showLinkTooltip(self,e.info and e.info.link) then GameTooltip:Show() end end)
         b:SetScript('OnLeave',GameTooltip_Hide)
         b:SetScript('OnClick',function()
-          if IsModifiedClick and IsModifiedClick('CHATLINK') then insertChatLink(e.info and e.info.link) end
+          if IsModifiedClick and IsModifiedClick('CHATLINK') then insertChatLink(e.info and e.info.link)
+          else GF.togglePriority(e.prof,e.key); update() end
         end)
         place(b,26,8)
+      end
+    end
+    if plan.recipes>0 then
+      if addSection('shop|plan',T('Supply plan'),T('{1} of {2} in bags',plan.packed,plan.need)) then
+        if plan.unknown>0 then
+          addNote('|cffffb347'..T('{1} recipes have incomplete materials. Totals cover known items only.',plan.unknown)..'|r',16)
+        end
+        local a=acquire('actions')
+        a.b1:SetText(GuildForgeDB.usePersonalBank and T('Count bags only') or T('Include my bank'))
+        a.b1:Enable(); GF.fitButton(a.b1)
+        a.b1:SetScript('OnClick',function()
+          GuildForgeDB.usePersonalBank=not GuildForgeDB.usePersonalBank
+          requestUpdate(); update()
+        end)
+        a.b2:Hide(); a.b3:Hide()
+        a.text:SetText('')
+        place(a,28,8)
+        for _,line in ipairs(plan.lines) do
+          if line.packed<line.need then
+            addNote(T('{1}  ·  withdraw {2}  ·  requested {3}  ·  still need {4}',line.name,line.bank,line.pending,line.short),16)
+          end
+        end
+        if plan.bundles then
+          for _,bundle in ipairs(plan.bundles) do
+            addNote('|cff8fb8ff'..T('Request from {1}',bundle.label or bundle.bank)..'|r  '..GF.itemCounts(bundle.items),16)
+          end
+          if next(plan.missing) then addNote('|cffffb347'..T('Gather elsewhere')..'|r  '..GF.itemCounts(plan.missing),16) end
+        end
       end
     end
     local _,order=GF.shoppingNeeds()
     local missing=0
     for _,n in ipairs(order) do if bagCount(n.reagent)<n.need then missing=missing+1 end end
-    if addSection('shop|mats',T('Materials'),missing==0 and (#order>0 and ('|cff40ff40'..T('All gathered')..'|r') or '') or ('|cffff5a5a'..T('{1} still needed',missing)..'|r')) then
+    if addSection('shop|mats',T('Materials'),plan.unknown>0 and T('Incomplete data') or missing==0 and (#order>0 and ('|cff40ff40'..T('All gathered')..'|r') or '') or ('|cffff5a5a'..T('{1} still needed',missing)..'|r')) then
       if #order==0 then addNote(T('Materials for the recipes on your list will appear here.'),16) end
       for _,n in ipairs(order) do
         local reagent=n.reagent
@@ -3389,29 +3725,42 @@ update=function()
     end
     if #order>0 and GF.bankAPI() then
       y=y+6
-      local items=GF.bankMissing(order)
+      local items=next(plan.ask) and plan.ask
+      local reason=not items and T('Known materials are covered by bags, selected bank stock or active requests')
+      if plan.bundles and #plan.bundles==0 then reason=T('The guild bank has none of these right now') end
       local names={}
       for _,e in ipairs(shoppingEntries()) do names[#names+1]=e.qty..'× '..e.name end
       local note=T('for {1}',table.concat(names,', '))
       if #note>100 then note=T('for {1} recipes on my shopping list',#names) end
       local ba=acquire('bankActions')
-      GF.setBankButton(ba.b1,T('Get mats from guild bank'),items,not items and T('Your bags already hold everything on the list'),
-        function() GF.bankRequest(items,note); update() end)
-      ba.b2:Hide(); ba.text:SetText(T('Asks for everything still needed'))
+      GF.setBankButton(ba.b1,T('Get mats from guild bank'),items,reason,
+        function()
+          local fresh=GF.supplyPlan()
+          if GF.samePlan(plan,fresh) then GF.bankRequest(items,note)
+          else log(T('Materials changed. Review the updated plan.'),true) end
+          update()
+        end)
+      ba.b2:Hide(); ba.text:SetText(T('Uses the supply plan'))
       place(ba,28,8)
     end
     if #shoppingEntries()>0 then
       y=y+6
       local a=acquire('actions')
       a.b1:SetText(T('Clear list')); a.b1:Enable(); GF.fitButton(a.b1)
-      a.b1:SetScript('OnClick',function() releaseSearchFocus(); wipe(GuildForgeDB.shopping); requestUpdate(); update() end)
+      a.b1:SetScript('OnClick',function() releaseSearchFocus(); GF.clearList(); update() end)
       a.b2:Hide(); a.b3:Hide()
       a.text:SetText(T('Item tooltips also show what you still need.'))
+      place(a,28,8)
+    elseif GuildForgeDB.clearedLists[GuildForgeDB.shoppingSlot] then
+      local a=acquire('actions')
+      a.b1:SetText(T('Undo clear')); a.b1:Enable(); GF.fitButton(a.b1)
+      a.b1:SetScript('OnClick',function() GF.restoreList(); update() end)
+      a.b2:Hide(); a.b3:Hide(); a.text:SetText('')
       place(a,28,8)
     end
     headerIcon:SetTexture(professionIcons.Shopping)
     headerTitle:SetText(T('Shopping List'))
-    headerSub:SetText(T('{1} recipes',#shoppingEntries())..'  ·  '..T('{1} materials',#order)..'  ·  '..(missing>0 and ('|cffff5a5a'..T('{1} still needed',missing)..'|r') or ('|cff40ff40'..T('nothing missing')..'|r')))
+    headerSub:SetText(T('{1} recipes',#shoppingEntries())..'  ·  '..T('{1} materials',#order)..'  ·  '..(plan.unknown>0 and T('Incomplete data') or missing>0 and ('|cffff5a5a'..T('{1} still needed',missing)..'|r') or ('|cff40ff40'..T('nothing missing')..'|r')))
   else
     local prof=selected
     local d=GF.professionData(prof,term)
@@ -3958,6 +4307,23 @@ end
 -- /guildcraft stays as an alias for people used to the old name.
 SLASH_GUILDFORGE1='/guildforge'; SLASH_GUILDFORGE2='/gforge'; SLASH_GUILDFORGE3='/guildprof'; SLASH_GUILDFORGE4='/guildcraft'; SLASH_GUILDFORGE5='/gf'
 SlashCmdList['GUILDFORGE']=function(message)
+  local slot,label=(message or ''):match('^%s*[Ll][Ii][Ss][Tt]%s+([123])%s*(.-)%s*$')
+  if slot then
+    slot=tonumber(slot)
+    label=label:gsub('[|%c]','')
+    if label=='-' then GuildForgeDB.listNames[slot]=nil
+    elseif label~='' then
+      -- Limit to 24 complete characters without splitting multibyte names.
+      local n=0
+      GuildForgeDB.listNames[slot]=label:gsub('[%z\1-\127\194-\244][\128-\191]*',function(c)
+        n=n+1
+        return n<=24 and c or ''
+      end)
+    end
+    requestUpdate()
+    GuildForgeAPI.OpenList(slot)
+    return
+  end
   message=(message or ''):lower():match('^%s*(.-)%s*$')
   if message=='status' then
     local count=0; for _ in pairs(db or {}) do count=count+1 end
@@ -3967,10 +4333,12 @@ SlashCmdList['GUILDFORGE']=function(message)
   elseif message=='debug' then GF.debugReport()
   elseif message=='log' then GF.openLog()
   elseif message=='welcome' then GF.openWelcome()
-  elseif message=='requests' or message=='home' then
+  elseif message=='requests' or message=='home' or message=='shopping' then
     if not window then makeWindow() end
     if not window:IsShown() then save(); window:Show() end
-    selectTab(message=='home' and 'Home' or 'Requests')
+    if message~='home' then searchBox:SetText('') end
+    window:Raise()
+    selectTab(message=='home' and 'Home' or message=='shopping' and 'Shopping' or 'Requests')
   elseif message=='scan' then GF.scanReport()
   elseif message=='clear' then StaticPopup_Show('GUILDFORGE_CLEAR')
   elseif message=='who' then
